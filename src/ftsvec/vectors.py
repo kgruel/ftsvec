@@ -75,7 +75,10 @@ def layout(index: Index, store: VectorStore, snap: Snapshot) -> Layout:
             row[at] = -1
         else:
             row[at] = np.where(row[at] < len(moved), moved[np.minimum(row[at], len(moved) - 1)], -1)
-    keep = (row >= 0) & (row < snap.matrix.shape[0])
+    # A doc whose rows did not all survive (its holder was forgotten before a compaction)
+    # is unvectored until embed_missing maps it again: complete docs only.
+    lost = np.unique(doc[(row < 0) | (row >= snap.matrix.shape[0])])
+    keep = ~np.isin(doc, lost)
     return Layout(doc=doc[keep], ord=ords[keep], row=row[keep])
 
 

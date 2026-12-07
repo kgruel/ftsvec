@@ -206,8 +206,6 @@ def search(
         return [], Remainder("keyword", "no-store" if store is None else "no-vectors", 0, False)
     conn = index.conn
     among = scope_ords(conn, scope)
-    if among is not None and len(among) == 0:
-        return [], Remainder("keyword" if store is None else "hybrid", "no-store" if store is None else None, 0, False)
     in_scope = len(among) if among is not None else conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
 
     reason = "no-store" if store is None else None
@@ -241,14 +239,26 @@ def search(
 
 
 def _narrow(conn, q, n, among, snap, lay, vec, vectored):
-    """Keyword recall bounds the vector search; MMR orders it; unvectored recalled docs follow."""
+    """Keyword recall bounds the vector search; MMR orders it; unvectored recalled docs follow.
+
+    The vector pool starts at ``3n`` chunks (siftd's) and deepens until it holds ``n``
+    docs or the bounded set runs out, so docs with many chunks cannot crowd the list short.
+    With no keyword doc in scope the vector search runs over the whole scope (siftd's
+    ``api/search.py:1696`` fallback).
+    """
     found, match, or_fallback = _keyword_docs(conn, q, among, max(RECALL, n))
     by_doc = {d.doc: d for d in found}
     narrowed = np.array(sorted(by_doc), dtype=np.int64) if found else among
-    positions, scores = vector_top(snap, lay, vec, 3 * n, narrowed)
-    vectors = np.asarray(snap.matrix[lay.row[positions]], dtype=np.float32)
+    depth = 3 * n
+    while True:
+        positions, scores = vector_top(snap, lay, vec, depth, narrowed)
+        vectors = np.asarray(snap.matrix[lay.row[positions]], dtype=np.float32)
+        chosen = mmr(scores, vectors, lay.doc[positions], n)
+        if len(chosen) >= n or len(positions) < depth:
+            break
+        depth *= 4
     picks = []
-    for i, score in mmr(scores, vectors, lay.doc[positions], n):
+    for i, score in chosen:
         doc = int(lay.doc[positions[i]])
         kw = by_doc.get(doc)
         picks.append(
@@ -261,36 +271,44 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
                 anchor=kw.anchor if kw else None,
             )
         )
-    chosen = {p.doc for p in picks}
     have = set(vectored.tolist())
-    tail = [d for d in found if d.doc not in chosen and d.doc not in have]
+    tail = [d for d in found if d.doc not in have]
     for i, d in enumerate(tail[: n - len(picks)], 1):
         picks.append(_Pick(d.doc, -1.0 - i, _via(False, True), unit=d.unit, anchor=d.anchor))
     return picks, match, or_fallback
 
 
 def _rrf(conn, q, n, among, snap, lay, vec, vectored):
-    """Reciprocal-rank fusion of the vector list and the (AND) keyword unit list."""
-    depth = max(POOL, 3 * n)
-    positions, _scores = vector_top(snap, lay, vec, depth, among)
-    vector = [(int(lay.doc[p]), int(lay.ord[p])) for p in positions]
+    """Reciprocal-rank fusion of the vector list and the (AND) keyword unit list.
+
+    Each list is ``max(300, 3n)`` deep (siftd's pool, scaled with ``n``) and deepens
+    until the fusion holds ``n`` docs or both lists run out.
+    """
     match = grammar.parse_query(q)
-    keyword = [(r[1], r[0], r[2]) for r in _unit_hits(conn, match, among, depth)] if match else []
     have = set(vectored.tolist())
-    kw_docs = sorted({doc for doc, _u, _a in keyword if doc in have})
-    covers: dict[tuple[int, str], list[int]] = {}
-    for doc, ord_, anchors in conn.execute(
-        "SELECT doc, ord, anchors FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))",
-        (json.dumps(kw_docs),),
-    ):
-        for anchor in json.loads(anchors):
-            covers.setdefault((doc, anchor), []).append(ord_)
-    docs = json.dumps(sorted({d for d, _c in vector} | {d for d, _u, _a in keyword}))
-    names = dict(
-        conn.execute("SELECT ord, doc FROM searchidx_docs WHERE ord IN (SELECT value FROM json_each(?))", (docs,))
-    )
+    depth = max(POOL, 3 * n)
+    while True:
+        positions, _scores = vector_top(snap, lay, vec, depth, among)
+        vector = [(int(lay.doc[p]), int(lay.ord[p])) for p in positions]
+        keyword = [(r[1], r[0], r[2]) for r in _unit_hits(conn, match, among, depth)] if match else []
+        kw_docs = sorted({doc for doc, _u, _a in keyword if doc in have})
+        covers: dict[tuple[int, str], list[int]] = {}
+        for doc, ord_, anchors in conn.execute(
+            "SELECT doc, ord, anchors FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))",
+            (json.dumps(kw_docs),),
+        ):
+            for anchor in json.loads(anchors):
+                covers.setdefault((doc, anchor), []).append(ord_)
+        docs = json.dumps(sorted({d for d, _c in vector} | {d for d, _u, _a in keyword}))
+        names = dict(
+            conn.execute("SELECT ord, doc FROM searchidx_docs WHERE ord IN (SELECT value FROM json_each(?))", (docs,))
+        )
+        fused = rrf(vector, keyword, lambda d, a: covers.get((d, a), ()), names.__getitem__, n)
+        if len(fused) >= n or (len(vector) < depth and len(keyword) < depth):
+            break
+        depth *= 4
     picks = []
-    for item in rrf(vector, keyword, lambda d, a: covers.get((d, a), ()), names.__getitem__, n):
+    for item in fused:
         via = _via(item.vector_rank is not None, item.keyword_rank is not None)
         picks.append(_Pick(item.doc, item.fused(), via, chunk=item.chunk, unit=item.unit, anchor=item.anchor))
     return picks, match, False
