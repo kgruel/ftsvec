@@ -91,9 +91,12 @@ class Hit:
 class Remainder:
     """What a result list could not cover. Location claims, never verdicts.
 
-    ``engine`` is what actually ran; ``reason`` says why it was keyword-only;
-    ``unvectored`` counts docs in scope that only keyword search can reach;
-    ``or_fallback`` says the keyword side matched any term rather than all.
+    ``engine`` is what actually ran; ``reason`` says why it was keyword-only.
+    ``unvectored`` counts the docs in scope this search could reach only by keyword:
+    those with no vectors in the store's space, or every doc in scope when ``engine``
+    is ``"keyword"``. ``or_fallback`` says the keyword side matched any term rather
+    than all: AND found fewer than 10 docs in the whole index (fewer than ``n``
+    for a keyword-only search with ``n < 10``).
     """
 
     engine: Literal["hybrid", "keyword"]

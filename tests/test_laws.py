@@ -366,11 +366,14 @@ store = VectorStore(__import__("pathlib").Path({root!r}), StubEmbedder())
 ix = Index.ensure_schema(sqlite3.connect(":memory:"))
 load(ix, corpus(3, docs=30))
 ix.embed_missing(store)
+def show(result):  # a frozenset's repr follows string hashes, so print via sorted
+    hits, rem = result
+    return repr(([(h.doc, h.score, h.anchor, h.anchors, h.kind, h.text, h.marks, sorted(h.via)) for h in hits], rem))
 out = []
 for q in ["alpha", "bravo charlie", "del*", "zulu", "nothing"]:
     for fusion in ("narrow", "rrf"):
-        out.append(repr(search(ix, q, n=8, store=store, fusion=fusion)))
-    out.append(repr(search(ix, q, n=8)))
+        out.append(show(search(ix, q, n=8, store=store, fusion=fusion)))
+    out.append(show(search(ix, q, n=8)))
 dv = doc_vectors(ix, store)
 out.append(repr((dv.ids, dv.vectors.tobytes().hex(), dv.chunks.tolist())))
 print(json.dumps(out))
@@ -379,7 +382,7 @@ print(json.dumps(out))
 
 def test_results_ignore_hash_seed(tmp_path: Path) -> None:
     outputs = set()
-    for i, seed in enumerate(("0", "1", "4242", "random")):
+    for i, seed in enumerate(("0", "1", "2", "3", "4242", "random", "random", "random")):
         code = _PROBE.format(tests=str(Path(__file__).parent), root=str(tmp_path / f"s{i}"))
         env = {k: v for k, v in os.environ.items() if k != "PYTHONHASHSEED"} | {"PYTHONHASHSEED": seed}
         done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
