@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Development harness for ftsvec.
+# Usage: ./dev <command> [args]
+#
+#   setup    create .venv with Python 3.12 and the dev dependencies (uv sync)
+#   lint     ty check + ruff check (with autofix) + ruff format
+#   test     the default suite (no siftd, no network); extra args go to pytest
+#   check    lint without fixing, then the default suite (CI equivalent)
+#   parity   the parity lane against a siftd checkout on the frozen snapshot;
+#            needs SIFTD_SRC and FROZEN (see tests/parity/README.md)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+PY=3.12
+run() { uv run --python "$PY" "$@"; }
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    setup)
+        uv sync --python "$PY" "$@"
+        ;;
+    lint)
+        run ty check src/ examples/
+        run ruff check --fix src/ tests/ examples/
+        run ruff format src/ tests/ examples/
+        ;;
+    test)
+        run pytest -q -n 4 "$@"
+        ;;
+    check)
+        run ty check src/ examples/
+        run ruff check src/ tests/ examples/
+        run ruff format --check src/ tests/ examples/
+        run pytest -q -n 4 "$@"
+        ;;
+    parity)
+        : "${SIFTD_SRC:?set SIFTD_SRC to a siftd checkout}"
+        : "${FROZEN:?set FROZEN to the frozen snapshot directory}"
+        run pytest -q -p no:xdist tests/parity "$@"
+        ;;
+    help|--help|-h)
+        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        echo "Unknown command: $cmd (try ./dev help)" >&2
+        exit 1
+        ;;
+esac

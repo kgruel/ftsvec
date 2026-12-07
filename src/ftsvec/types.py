@@ -1,0 +1,102 @@
+"""The value types of the public API."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    import numpy as np
+
+Role = Literal["document", "query"]
+Fusion = Literal["narrow", "rrf"]
+Via = Literal["keyword", "vector"]
+
+
+class Embedder(Protocol):
+    """What the caller supplies to turn text into vectors.
+
+    ``identity`` names the DOCUMENT vector space: everything that changes a
+    document vector (kind, endpoint, model, document prefix or input type,
+    dimensions). Two embedders with the same identity must produce
+    interchangeable document vectors; the store keys its directory on it.
+    """
+
+    identity: str
+
+    def embed(self, texts: Sequence[str], role: Role) -> np.ndarray:
+        """Return an ``(len(texts), dim)`` float32 array."""
+        ...
+
+
+class EmbedderUnavailable(Exception):
+    """A transient failure (network, 429, 5xx, weights absent).
+
+    The only failure ``search()`` degrades on; every other exception propagates.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Unit:
+    """A keyword-indexed piece of a document. Several units of one doc may share an anchor."""
+
+    anchor: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Chunk:
+    """An embedded piece of a document; ``anchors`` names the units it covers."""
+
+    text: str
+    anchors: tuple[str, ...]
+    kind: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Coverage:
+    """What ``embed_missing`` left: docs in the index, docs with vectors, texts embedded now, texts reused."""
+
+    docs: int
+    vectored: int
+    embedded: int
+    reused: int
+
+
+@dataclass(frozen=True, slots=True)
+class Hit:
+    """One document in a result list.
+
+    ``score`` orders this one list and means nothing across lists. ``anchor`` is the
+    best keyword unit's anchor when the doc was found by keyword, else the chunk's
+    first anchor. ``text``/``marks`` come from that same keyword unit (a snippet;
+    ``marks`` are ``(start, end)`` character offsets into ``text``); a hit with no
+    keyword unit carries its chunk's text and no marks. ``anchors``/``kind`` come
+    from the hit's chunk; a keyword-only hit has ``anchors == (anchor,)`` and
+    ``kind == ""``.
+    """
+
+    doc: str
+    score: float
+    anchor: str
+    anchors: tuple[str, ...]
+    kind: str
+    text: str
+    marks: tuple[tuple[int, int], ...]
+    via: frozenset[Via]
+
+
+@dataclass(frozen=True, slots=True)
+class Remainder:
+    """What a result list could not cover. Location claims, never verdicts.
+
+    ``engine`` is what actually ran; ``reason`` says why it was keyword-only;
+    ``unvectored`` counts docs in scope that only keyword search can reach;
+    ``or_fallback`` says the keyword side matched any term rather than all.
+    """
+
+    engine: Literal["hybrid", "keyword"]
+    reason: Literal["no-store", "embedder-unavailable", "no-vectors"] | None
+    unvectored: int
+    or_fallback: bool

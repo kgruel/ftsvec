@@ -1,0 +1,51 @@
+[project]
+name = "ftsvec"
+version = "0.1.0"
+description = "Keyword (SQLite FTS5) and vector search over one application's documents, fused into one ranked list with one hit per document"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Kyle Gruel", email = "kylegruel@gmail.com" }]
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.0"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+    "Topic :: Text Processing :: Indexing",
+    "Typing :: Typed",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.0",
+    "ruff>=0.8",
+    "ty>=0.0.1a11",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ftsvec"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "parity: compares against a siftd checkout on the frozen snapshot (needs SIFTD_SRC and FROZEN)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"]
+
+[tool.ty.environment]
+python-version = "3.12"

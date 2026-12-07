@@ -1,0 +1,325 @@
+"""The vector store: a durable, content-addressed cache of paid-for vectors.
+
+One directory per vector space under the caller's root, named by ``space_id``:
+
+- ``space.sqlite``: ``meta`` (identity, dim, rows, epoch, format),
+  ``vec(sha -> row)``, ``holders`` (indexes that map into this space) and
+  ``fwd(epoch -> row map)`` (where each compaction moved every row).
+- ``vectors.<epoch>.f32``: a 48-byte header (magic ``VECST01\\0``, format, dim,
+  epoch) followed by unit-norm little-endian float32 rows.
+
+Writers take ``BEGIN IMMEDIATE`` on ``space.sqlite`` before touching the file:
+they drop any uncommitted tail, append, fsync, then commit the new row count.
+Readers map only the committed rows and never write.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import struct
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import quote
+
+import numpy as np
+
+from ftsvec.keys import chunk_key, space_id
+from ftsvec.types import Embedder
+
+if TYPE_CHECKING:
+    from ftsvec.index import Index
+
+FORMAT = 1
+MAGIC = b"VECST01\0"
+HEADER = 48
+_HEADER = struct.Struct("<8sIIQ24x")
+_BATCH = 500
+
+_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS vec (sha BLOB PRIMARY KEY, row INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS holders (id TEXT PRIMARY KEY) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS fwd (epoch INTEGER PRIMARY KEY, map BLOB NOT NULL)",
+)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """The committed rows of one epoch, memory-mapped read-only."""
+
+    epoch: int
+    dim: int
+    matrix: np.ndarray
+
+
+def header(dim: int, epoch: int) -> bytes:
+    return _HEADER.pack(MAGIC, FORMAT, dim, epoch)
+
+
+# Lifted verbatim from siftd src/siftd/storage/embeddings.py at 692be278, so stored
+# rows are bit-identical to the matrix siftd scores today.
+def _normalize_rows_in_place(block: np.ndarray) -> None:
+    """L2-normalize each row of ``block`` in place (zero rows stay zero)."""
+    norms = np.linalg.norm(block, axis=1, keepdims=True)
+    np.divide(block, np.where(norms == 0, 1, norms), out=block)
+
+
+class VectorStore:
+    """``<root>/<space>/``, where ``space`` is the hash of ``embedder.identity``."""
+
+    def __init__(self, root: Path, embedder: Embedder) -> None:
+        self.embedder = embedder
+        self.identity = embedder.identity
+        self.space = space_id(self.identity)
+        self.dir = Path(root) / self.space
+        self._db = self.dir / "space.sqlite"
+
+    # -- reading ---------------------------------------------------------------
+
+    def _read(self) -> sqlite3.Connection | None:
+        if not self._db.exists():
+            return None
+        return sqlite3.connect(f"file:{quote(str(self._db))}?mode=ro", uri=True, isolation_level=None)
+
+    def _meta(self, conn: sqlite3.Connection) -> dict[str, str]:
+        meta = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM meta")}
+        if meta and meta.get("identity") != self.identity:
+            raise ValueError(f"{self.dir} holds another vector space ({meta.get('identity')!r})")
+        if meta and int(meta.get("format", FORMAT)) != FORMAT:
+            raise ValueError(f"{self.dir} is store format {meta['format']}, this library reads {FORMAT}")
+        return meta
+
+    def _path(self, epoch: int) -> Path:
+        return self.dir / f"vectors.{epoch}.f32"
+
+    def snapshot(self) -> Snapshot | None:
+        """The committed rows, or None when the space has none. Never writes."""
+        conn = self._read()
+        if conn is None:
+            return None
+        try:
+            for _attempt in range(3):
+                meta = self._meta(conn)
+                rows = int(meta.get("rows", 0))
+                if rows == 0:
+                    return None
+                epoch, dim = int(meta["epoch"]), int(meta["dim"])
+                try:
+                    with open(self._path(epoch), "rb") as fh:
+                        if fh.read(HEADER) != header(dim, epoch):
+                            raise ValueError(f"{self._path(epoch)}: header does not match the store's meta")
+                    matrix = np.memmap(self._path(epoch), dtype="<f4", mode="r", offset=HEADER, shape=(rows, dim))
+                except FileNotFoundError:
+                    continue  # a compaction replaced the file between the two reads
+                return Snapshot(epoch=epoch, dim=dim, matrix=matrix)
+            raise RuntimeError(f"{self.dir}: vectors file keeps moving; is a compaction looping?")
+        finally:
+            conn.close()
+
+    def rows_for(self, keys: Iterable[bytes]) -> tuple[int, dict[bytes, int]]:
+        """``(epoch, {key: row})`` for the keys the store holds, read in one transaction."""
+        conn = self._read()
+        if conn is None:
+            return 0, {}
+        keys = list(keys)
+        try:
+            conn.execute("BEGIN")
+            meta = self._meta(conn)
+            found: dict[bytes, int] = {}
+            for i in range(0, len(keys), _BATCH):
+                part = keys[i : i + _BATCH]
+                marks = ",".join("?" * len(part))
+                found.update(conn.execute(f"SELECT sha, row FROM vec WHERE sha IN ({marks})", part).fetchall())
+            return int(meta.get("epoch", 0)), found
+        finally:
+            conn.close()
+
+    def forward(self, since: int, until: int) -> np.ndarray | None:
+        """Where rows of epoch ``since`` live at epoch ``until`` (-1 = compacted away).
+
+        None when a map it needs is missing (the rows are then unusable).
+        """
+        conn = self._read()
+        if conn is None:
+            return None
+        try:
+            maps = conn.execute(
+                "SELECT map FROM fwd WHERE epoch >= ? AND epoch < ? ORDER BY epoch", (since, until)
+            ).fetchall()
+        finally:
+            conn.close()
+        if not maps or len(maps) != until - since:
+            return None
+        composed = np.frombuffer(maps[0][0], dtype="<i4").astype(np.int64)
+        for (blob,) in maps[1:]:
+            step = np.frombuffer(blob, dtype="<i4").astype(np.int64)
+            composed = np.where(composed >= 0, step[np.maximum(composed, 0)], -1)
+        return composed
+
+    def holders(self) -> set[str]:
+        conn = self._read()
+        if conn is None:
+            return set()
+        try:
+            return {row[0] for row in conn.execute("SELECT id FROM holders")}
+        finally:
+            conn.close()
+
+    # -- writing ---------------------------------------------------------------
+
+    def _write(self) -> sqlite3.Connection:
+        """A write connection with the store's schema, inside ``BEGIN IMMEDIATE``."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self._db, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for statement in _SCHEMA:
+                conn.execute(statement)
+            meta = self._meta(conn)
+            if not meta:
+                conn.executemany(
+                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    [("identity", self.identity), ("format", str(FORMAT)), ("dim", "0"), ("rows", "0"), ("epoch", "0")],
+                )
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    def _register(self, holder: str) -> None:
+        conn = self._write()
+        try:
+            conn.execute("INSERT OR IGNORE INTO holders (id) VALUES (?)", (holder,))
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+
+    def forget(self, holder: str) -> None:
+        """Stop requiring ``holder`` (an index that no longer exists) at ``compact``."""
+        conn = self._write()
+        try:
+            conn.execute("DELETE FROM holders WHERE id = ?", (holder,))
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+
+    def add(self, texts: Sequence[str], vectors: np.ndarray) -> int:
+        """Store vectors for texts it lacks; returns how many rows were appended.
+
+        Each row is L2-normalized; a row that is not finite or has zero length is
+        refused. A text already stored (or repeated in this call) keeps its first vector.
+        """
+        matrix = np.array(vectors, dtype=np.float32, copy=True)
+        if matrix.ndim != 2 or matrix.shape[0] != len(texts) or matrix.shape[1] == 0:
+            raise ValueError(f"vectors must be ({len(texts)}, dim), got {matrix.shape}")
+        if not np.isfinite(matrix).all():
+            raise ValueError("vectors must be finite")
+        if (np.linalg.norm(matrix, axis=1) == 0).any():
+            raise ValueError("vectors must not be zero")
+        _normalize_rows_in_place(matrix)
+        keys = [chunk_key(t) for t in texts]
+        conn = self._write()
+        try:
+            meta = self._meta(conn)
+            dim, rows, epoch = int(meta["dim"]), int(meta["rows"]), int(meta["epoch"])
+            if dim not in (0, matrix.shape[1]):
+                raise ValueError(f"store dimension is {dim}, vectors are {matrix.shape[1]}")
+            dim = matrix.shape[1]
+            held: set[bytes] = set()
+            for i in range(0, len(keys), _BATCH):
+                part = keys[i : i + _BATCH]
+                held.update(
+                    r[0] for r in conn.execute(f"SELECT sha FROM vec WHERE sha IN ({','.join('?' * len(part))})", part)
+                )
+            fresh: dict[bytes, int] = {}
+            for i, key in enumerate(keys):
+                if key not in held and key not in fresh:
+                    fresh[key] = i
+            if fresh:
+                self._append(epoch, dim, rows, matrix[list(fresh.values())])
+                conn.executemany(
+                    "INSERT INTO vec (sha, row) VALUES (?, ?)", [(k, rows + j) for j, k in enumerate(fresh)]
+                )
+                conn.executemany(
+                    "UPDATE meta SET value = ? WHERE key = ?", [(str(dim), "dim"), (str(rows + len(fresh)), "rows")]
+                )
+            conn.execute("COMMIT")
+            return len(fresh)
+        finally:
+            conn.close()
+
+    def _append(self, epoch: int, dim: int, rows: int, block: np.ndarray) -> None:
+        """Under the write lock: drop any uncommitted tail, append ``block``, fsync."""
+        path = self._path(epoch)
+        if not path.exists():
+            with open(path, "wb") as fh:
+                fh.write(header(dim, epoch))
+            _fsync_dir(self.dir)
+        with open(path, "r+b") as fh:
+            fh.truncate(HEADER + rows * dim * 4)
+            fh.seek(0, os.SEEK_END)
+            fh.write(block.astype("<f4", copy=False).tobytes())
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def compact(self, *indexes: Index) -> int:
+        """Drop every row no given index refers to; returns how many rows went.
+
+        Every index registered with this space must be passed, so vectors shared by
+        a sibling index are never dropped. Kept rows move; the move is recorded so an
+        index still on the old epoch (a read-only one included) keeps finding them.
+        """
+        missing = self.holders() - {ix.holder for ix in indexes if ix.holder}
+        if missing:
+            raise ValueError(
+                f"compact needs every index holding this space; missing {sorted(missing)} (or forget() them)"
+            )
+        keep: set[bytes] = set().union(*(ix.hashes() for ix in indexes))
+        conn = self._write()
+        try:
+            meta = self._meta(conn)
+            dim, rows, epoch = int(meta["dim"]), int(meta["rows"]), int(meta["epoch"])
+            entries = conn.execute("SELECT sha, row FROM vec ORDER BY row").fetchall()
+            kept = [(sha, row) for sha, row in entries if sha in keep]
+            if len(kept) == rows:
+                conn.execute("COMMIT")
+                return 0
+            old = np.memmap(self._path(epoch), dtype="<f4", mode="r", offset=HEADER, shape=(rows, dim))
+            new_path = self._path(epoch + 1)
+            kept_rows = np.array([row for _sha, row in kept], dtype=np.int64)
+            with open(new_path, "wb") as fh:
+                fh.write(header(dim, epoch + 1))
+                for i in range(0, len(kept_rows), 65536):
+                    fh.write(np.ascontiguousarray(old[kept_rows[i : i + 65536]], dtype="<f4").tobytes())
+                fh.flush()
+                os.fsync(fh.fileno())
+            _fsync_dir(self.dir)
+            moved = np.full(rows, -1, dtype="<i4")
+            moved[kept_rows] = np.arange(len(kept), dtype="<i4")
+            conn.execute("DELETE FROM vec")
+            conn.executemany(
+                "INSERT INTO vec (sha, row) VALUES (?, ?)", [(sha, j) for j, (sha, _row) in enumerate(kept)]
+            )
+            conn.execute("INSERT OR REPLACE INTO fwd (epoch, map) VALUES (?, ?)", (epoch, moved.tobytes()))
+            conn.executemany(
+                "UPDATE meta SET value = ? WHERE key = ?", [(str(epoch + 1), "epoch"), (str(len(kept)), "rows")]
+            )
+            conn.execute("COMMIT")
+            del old
+            for stale in self.dir.glob("vectors.*.f32"):
+                if stale != new_path:
+                    stale.unlink(missing_ok=True)
+            return rows - len(kept)
+        finally:
+            conn.close()
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)

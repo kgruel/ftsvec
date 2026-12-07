@@ -1,0 +1,169 @@
+"""The index: tables in the caller's SQLite connection. Disposable; never commits.
+
+``Index(conn)`` only reads (SELECT probes), so it is safe on a ``mode=ro`` or
+``query_only`` connection and on a database that has no index yet. Writers call
+``Index.ensure_schema(conn)`` first.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+from ftsvec.keys import chunk_key
+from ftsvec.types import Chunk, Coverage, Unit
+
+if TYPE_CHECKING:
+    from ftsvec.store import VectorStore
+
+SCHEMA = "1"
+TOKENIZER = "porter unicode61 remove_diacritics 2"
+
+_TABLES = (
+    "CREATE TABLE searchidx_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE searchidx_docs (ord INTEGER PRIMARY KEY, doc TEXT NOT NULL UNIQUE)",
+    "CREATE TABLE searchidx_units (id INTEGER PRIMARY KEY, doc INTEGER NOT NULL, anchor TEXT NOT NULL, text TEXT NOT NULL)",
+    "CREATE INDEX searchidx_units_doc ON searchidx_units(doc)",
+    f"CREATE VIRTUAL TABLE searchidx_fts USING fts5(text, content='searchidx_units', content_rowid='id', tokenize='{TOKENIZER}')",
+    "CREATE TRIGGER searchidx_units_ai AFTER INSERT ON searchidx_units BEGIN"
+    " INSERT INTO searchidx_fts(rowid, text) VALUES (new.id, new.text); END",
+    "CREATE TRIGGER searchidx_units_ad AFTER DELETE ON searchidx_units BEGIN"
+    " INSERT INTO searchidx_fts(searchidx_fts, rowid, text) VALUES ('delete', old.id, old.text); END",
+    "CREATE TABLE searchidx_chunks (doc INTEGER NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL,"
+    " sha BLOB NOT NULL, anchors TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (doc, ord)) WITHOUT ROWID",
+    "CREATE TABLE searchidx_vrows (doc INTEGER NOT NULL, space TEXT NOT NULL, epoch INTEGER NOT NULL,"
+    " rows BLOB NOT NULL, PRIMARY KEY (doc, space)) WITHOUT ROWID",
+)
+_DROP = (
+    "DROP TRIGGER IF EXISTS searchidx_units_ai",
+    "DROP TRIGGER IF EXISTS searchidx_units_ad",
+    "DROP TABLE IF EXISTS searchidx_fts",
+    "DROP TABLE IF EXISTS searchidx_vrows",
+    "DROP TABLE IF EXISTS searchidx_chunks",
+    "DROP TABLE IF EXISTS searchidx_units",
+    "DROP TABLE IF EXISTS searchidx_docs",
+    "DROP TABLE IF EXISTS searchidx_meta",
+)
+
+
+class SchemaMismatch(Exception):
+    """The connection holds an index of another schema version: ``drop()`` it and rebuild."""
+
+
+def _read_meta(conn: sqlite3.Connection) -> dict[str, str] | None:
+    """The meta table, or None when the database has no index. SELECT only."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'searchidx_meta'").fetchone() is None:
+        return None
+    return {row[0]: row[1] for row in conn.execute("SELECT key, value FROM searchidx_meta")}
+
+
+class Index:
+    """The ``searchidx_*`` tables in the caller's connection."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        meta = _read_meta(conn)
+        if meta is not None and meta.get("schema") != SCHEMA:
+            raise SchemaMismatch(f"index schema {meta.get('schema')!r}, this library reads {SCHEMA!r}")
+        self.present = meta is not None
+        self.holder = meta.get("holder") if meta else None
+
+    @classmethod
+    def ensure_schema(cls, conn: sqlite3.Connection) -> Index:
+        """Create the index tables if absent (a write), and return the index."""
+        meta = _read_meta(conn)
+        if meta is None:
+            for statement in _TABLES:
+                conn.execute(statement)
+            conn.executemany(
+                "INSERT INTO searchidx_meta (key, value) VALUES (?, ?)",
+                [("schema", SCHEMA), ("generation", "0"), ("holder", secrets.token_hex(16))],
+            )
+        return cls(conn)
+
+    @property
+    def generation(self) -> int:
+        """A counter bumped by every put that changed something and every delete: a cheap fingerprint."""
+        if not self.present:
+            return 0
+        row = self.conn.execute("SELECT value FROM searchidx_meta WHERE key = 'generation'").fetchone()
+        return int(row[0])
+
+    def _writable(self) -> None:
+        if not self.present:
+            raise RuntimeError("no index in this database: call Index.ensure_schema(conn) on a write connection")
+
+    def _bump(self) -> None:
+        self.conn.execute("UPDATE searchidx_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'generation'")
+
+    def put(self, doc: str, units: Sequence[Unit], chunks: Sequence[Chunk]) -> None:
+        """Replace ``doc`` whole. O(doc): every statement is keyed on the doc."""
+        self._writable()
+        c = self.conn
+        new_units = [(u.anchor, u.text) for u in units]
+        new_chunks = [(ch.kind, chunk_key(ch.text), json.dumps(list(ch.anchors)), ch.text) for ch in chunks]
+        row = c.execute("SELECT ord FROM searchidx_docs WHERE doc = ?", (doc,)).fetchone()
+        if row is None:
+            ord_ = c.execute("INSERT INTO searchidx_docs (doc) VALUES (?)", (doc,)).lastrowid
+            same_units = same_chunks = False
+        else:
+            ord_ = row[0]
+            old_units = c.execute("SELECT anchor, text FROM searchidx_units WHERE doc = ? ORDER BY id", (ord_,))
+            same_units = [tuple(r) for r in old_units] == new_units
+            old_chunks = c.execute(
+                "SELECT kind, sha, anchors, text FROM searchidx_chunks WHERE doc = ? ORDER BY ord", (ord_,)
+            )
+            same_chunks = [tuple(r) for r in old_chunks] == new_chunks
+        if not same_units:
+            c.execute("DELETE FROM searchidx_units WHERE doc = ?", (ord_,))
+            c.executemany(
+                "INSERT INTO searchidx_units (doc, anchor, text) VALUES (?, ?, ?)",
+                [(ord_, anchor, text) for anchor, text in new_units],
+            )
+        if not same_chunks:
+            c.execute("DELETE FROM searchidx_chunks WHERE doc = ?", (ord_,))
+            c.execute("DELETE FROM searchidx_vrows WHERE doc = ?", (ord_,))
+            c.executemany(
+                "INSERT INTO searchidx_chunks (doc, ord, kind, sha, anchors, text) VALUES (?, ?, ?, ?, ?, ?)",
+                [(ord_, i, *fields) for i, fields in enumerate(new_chunks)],
+            )
+        if not (same_units and same_chunks):
+            self._bump()
+
+    def delete(self, doc: str) -> None:
+        """Remove ``doc`` and everything keyed on it. O(doc). A missing doc is a no-op."""
+        self._writable()
+        row = self.conn.execute("SELECT ord FROM searchidx_docs WHERE doc = ?", (doc,)).fetchone()
+        if row is None:
+            return
+        for table in ("searchidx_units", "searchidx_chunks", "searchidx_vrows"):
+            self.conn.execute(f"DELETE FROM {table} WHERE doc = ?", (row[0],))
+        self.conn.execute("DELETE FROM searchidx_docs WHERE ord = ?", (row[0],))
+        self._bump()
+
+    def hashes(self) -> set[bytes]:
+        """The store keys every chunk in this index refers to (the input to ``VectorStore.compact``)."""
+        if not self.present:
+            return set()
+        return {row[0] for row in self.conn.execute("SELECT DISTINCT sha FROM searchidx_chunks")}
+
+    def embed_missing(self, store: VectorStore, *, max_texts: int | None = None) -> Coverage:
+        """Give every doc vectors in ``store``'s space, embedding only texts the store lacks.
+
+        Vectors are durable in the store per batch, so an interrupted run loses no
+        paid work: the next call maps them with zero embed calls. Writes this
+        index's row map; does not commit.
+        """
+        self._writable()
+        from ftsvec.vectors import embed_missing
+
+        return embed_missing(self, store, max_texts=max_texts)
+
+
+def drop(conn: sqlite3.Connection) -> None:
+    """Remove the whole index. A schema change is a drop and a rebuild."""
+    for statement in _DROP:
+        conn.execute(statement)
