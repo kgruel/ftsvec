@@ -1,0 +1,184 @@
+"""The vector store: validation, crash safety, compaction (review fix 10) and neutral labels (fix 2)."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ftsvec import Index, VectorStore, search
+from ftsvec.keys import chunk_key, space_id
+from ftsvec.store import HEADER, MAGIC
+
+from .conftest import DIM, StubEmbedder, put_text
+
+
+def _vectors(n: int, seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).normal(size=(n, DIM)).astype(np.float32)
+
+
+def test_add_normalizes_and_dedupes(store: VectorStore) -> None:
+    raw = _vectors(3)
+    assert store.add(["a", "b", "a"], raw) == 2
+    assert store.add(["a", "c"], _vectors(2, 1)) == 1
+    snap = store.snapshot()
+    assert snap is not None and snap.matrix.shape == (3, DIM)
+    expected = raw[0] / np.linalg.norm(raw[0])
+    np.testing.assert_array_equal(snap.matrix[0], expected.astype(np.float32))
+    assert np.allclose(np.linalg.norm(snap.matrix, axis=1), 1.0, atol=1e-6)
+    epoch, rows = store.rows_for([chunk_key("a"), chunk_key("c"), chunk_key("zz")])
+    assert epoch == 0 and rows == {chunk_key("a"): 0, chunk_key("c"): 2}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        np.full((1, DIM), np.nan, np.float32),
+        np.full((1, DIM), np.inf, np.float32),
+        np.zeros((1, DIM), np.float32),
+        np.ones((2, DIM), np.float32),
+        np.ones((1, 0), np.float32),
+    ],
+)
+def test_add_refuses_bad_vectors(store: VectorStore, bad: np.ndarray) -> None:
+    """Review fix 10: embeddings.db holds unnormalized vectors, so add() must validate."""
+    with pytest.raises(ValueError):
+        store.add(["a"], bad)
+    assert store.snapshot() is None
+
+
+def test_add_refuses_another_dimension(store: VectorStore) -> None:
+    store.add(["a"], _vectors(1))
+    with pytest.raises(ValueError, match="dimension"):
+        store.add(["b"], np.ones((1, DIM + 1), np.float32))
+
+
+def test_uncommitted_tail_is_dropped_only_under_the_write_lock(store: VectorStore) -> None:
+    """Review fix 10: a reader never truncates; the next writer does, holding BEGIN IMMEDIATE."""
+    store.add(["a", "b"], _vectors(2))
+    path = store.dir / "vectors.0.f32"
+    with open(path, "ab") as fh:
+        fh.write(b"\xff" * (DIM * 4 * 3 + 7))  # a writer died after appending, before committing
+    torn = path.stat().st_size
+    snap = store.snapshot()
+    assert snap is not None and snap.matrix.shape[0] == 2
+    assert path.stat().st_size == torn  # reading changed nothing
+
+    lock = sqlite3.connect(store.dir / "space.sqlite", isolation_level=None)
+    lock.execute("BEGIN IMMEDIATE")
+    slow = VectorStore(store.dir.parent, store.embedder)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        sqlite3.connect(store.dir / "space.sqlite", timeout=0.05).execute("BEGIN IMMEDIATE")
+    lock.execute("ROLLBACK")
+    lock.close()
+
+    new = _vectors(1, 5)
+    assert slow.add(["c"], new) == 1
+    assert path.stat().st_size == HEADER + 3 * DIM * 4
+    snap = store.snapshot()
+    assert snap is not None
+    np.testing.assert_allclose(snap.matrix[2], new[0] / np.linalg.norm(new[0]), rtol=1e-6)
+
+
+def test_header_and_labels_are_neutral(store: VectorStore) -> None:
+    """Review fix 2: the working name never reaches a durable byte."""
+    store.add(["a"], _vectors(1))
+    with open(store.dir / "vectors.0.f32", "rb") as fh:
+        head = fh.read(HEADER)
+    assert head[:8] == MAGIC == b"VECST01\0"
+    assert struct.unpack("<II", head[8:16]) == (1, DIM)
+    assert space_id("model=bge-small;prefix=;dims=384") == "ifjvwbuhwp2nmgub6247w5yotk"
+    assert chunk_key("hello") == hashlib.sha256(b"vecstore/chunk/v1\0hello").digest()
+    digest = hashlib.sha256(b"vecstore/space/v1\0" + store.identity.encode()).digest()
+    import base64
+
+    assert store.space == base64.b32encode(digest).decode().lower()[:26]
+    for path in store.dir.rglob("*"):
+        assert b"ftsvec" not in path.read_bytes().lower(), path
+        assert "ftsvec" not in path.name
+
+
+def test_index_tables_do_not_carry_the_name(ix: Index) -> None:
+    names = [r[0] for r in ix.conn.execute("SELECT name FROM sqlite_master")]
+    assert names and not any("ftsvec" in n for n in names)
+
+
+def test_identity_mismatch_is_refused(tmp_path: Path) -> None:
+    a = VectorStore(tmp_path, StubEmbedder("one"))
+    a.add(["x"], _vectors(1))
+    conn = sqlite3.connect(a.dir / "space.sqlite")
+    conn.execute("UPDATE meta SET value = 'two' WHERE key = 'identity'")
+    conn.commit()
+    with pytest.raises(ValueError, match="another vector space"):
+        a.snapshot()
+
+
+def _two_indexes(tmp_path: Path, embedder: StubEmbedder) -> tuple[Index, Index, VectorStore]:
+    store = VectorStore(tmp_path / "v", embedder)
+    one = Index.ensure_schema(sqlite3.connect(tmp_path / "one.db"))
+    two = Index.ensure_schema(sqlite3.connect(tmp_path / "two.db"))
+    put_text(one, "a", ["shared lantern text"])
+    put_text(one, "b", ["only in one, harbour"])
+    put_text(two, "c", ["shared lantern text"])
+    put_text(two, "d", ["only in two, meadow"])
+    for ix in (one, two):
+        ix.embed_missing(store)
+        ix.conn.commit()
+    return one, two, store
+
+
+def test_shared_texts_are_embedded_once(tmp_path: Path, embedder: StubEmbedder) -> None:
+    _one, _two, _store = _two_indexes(tmp_path, embedder)
+    assert embedder.calls == 3
+
+
+def test_compact_needs_every_holder(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """Review fix 10: compact must not drop vectors a sibling index still uses."""
+    one, two, store = _two_indexes(tmp_path, embedder)
+    with pytest.raises(ValueError, match="missing"):
+        store.compact(one)
+    assert store.compact(one, two) == 0
+    put_text(one, "b", ["one rewritten, harbour lights"])
+    one.embed_missing(store)
+    assert store.compact(one, two) == 1  # only b's old text goes
+    store.forget(two.holder or "")
+    assert store.compact(one) == 1  # d's text goes once two is forgotten
+    hits, rem = search(two, "meadow", store=store)
+    assert [h.doc for h in hits] == ["d"] and rem.unvectored == 1  # still found, by keyword only
+    calls = embedder.calls
+    assert two.embed_missing(store).embedded == 1 and embedder.calls == calls + 1
+    assert search(two, "meadow", store=store)[1].unvectored == 0
+
+
+def test_compaction_never_blinds_a_read_only_index(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """Review fix 10: an index still on the old epoch keeps its vectors via the compaction map."""
+    one, two, store = _two_indexes(tmp_path, embedder)
+    reader = Index(sqlite3.connect(f"file:{tmp_path / 'two.db'}?mode=ro", uri=True))
+    before = search(reader, "lantern meadow", store=store, fusion="rrf")
+    put_text(one, "b", ["one rewritten, harbour lights"])
+    one.embed_missing(store)
+    one.conn.commit()
+    assert store.compact(one, two) == 1
+    assert store.snapshot() is not None and store.snapshot().epoch == 1  # type: ignore[union-attr]
+    after = search(reader, "lantern meadow", store=store, fusion="rrf")
+    assert after == before
+    assert after[1].engine == "hybrid" and after[1].reason is None
+
+
+def test_compaction_erases_dropped_vectors(tmp_path: Path, embedder: StubEmbedder) -> None:
+    store = VectorStore(tmp_path / "v", embedder)
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    embedder.overrides["secret text"] = np.full(DIM, 7.25, np.float32)
+    put_text(ix, "a", ["secret text"])
+    put_text(ix, "b", ["public text"])
+    ix.embed_missing(store)
+    secret = (np.full(DIM, 7.25, np.float32) / np.linalg.norm(np.full(DIM, 7.25, np.float32))).tobytes()
+    assert any(secret in p.read_bytes() for p in store.dir.glob("vectors.*"))
+    put_text(ix, "a", [])
+    assert store.compact(ix) == 1
+    assert not any(secret in p.read_bytes() for p in store.dir.glob("vectors.*"))
+    assert sorted(p.name for p in store.dir.glob("vectors.*")) == ["vectors.1.f32"]
