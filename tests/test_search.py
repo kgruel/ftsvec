@@ -27,7 +27,9 @@ def _setup(tmp_path: Path) -> tuple[Index, VectorStore, StubEmbedder]:
 def test_hit_carries_the_chunk_anchors_and_kind(tmp_path: Path) -> None:
     ix, store, _e = _setup(tmp_path)
     units = [Unit("e1", "where is the beacon"), Unit("e2", "on the hill"), Unit("e3", "thanks")]
-    ix.put("d", units, [Chunk("where is the beacon\n\non the hill", ("e1", "e2"), "exchange"), Chunk("thanks", ("e3",))])
+    ix.put(
+        "d", units, [Chunk("where is the beacon\n\non the hill", ("e1", "e2"), "exchange"), Chunk("thanks", ("e3",))]
+    )
     ix.embed_missing(store)
     for fusion in FUSIONS:
         (hit,), _rem = search(ix, "beacon", n=1, store=store, fusion=fusion)
@@ -92,7 +94,11 @@ def test_or_fallback_marks_each_term(ix: Index) -> None:
 def test_rrf_bridges_a_duplicate_anchor_unit_to_its_chunk(tmp_path: Path) -> None:
     ix, store, embedder = _setup(tmp_path)
     units = [Unit("e1", "thinking quietly"), Unit("e1", "the beacon is lit"), Unit("e2", "next question")]
-    chunks = [Chunk("thinking quietly the beacon is lit", ("e1",)), Chunk("next question", ("e2",)), Chunk("tool: ls", ("t9",))]
+    chunks = [
+        Chunk("thinking quietly the beacon is lit", ("e1",)),
+        Chunk("next question", ("e2",)),
+        Chunk("tool: ls", ("t9",)),
+    ]
     embedder.overrides |= {c.text: np.eye(DIM, dtype=np.float32)[i + 3] for i, c in enumerate(chunks)}
     ix.put("d", units, chunks)
     ix.embed_missing(store)
@@ -118,7 +124,12 @@ def test_unit_no_chunk_covers_enters_rrf_on_its_own(tmp_path: Path) -> None:
 
 def test_match_units_in_unit_order(ix: Index) -> None:
     put_text(ix, "other", ["the red beacon", "red beacon"])
-    units = [Unit("e1", "a red beacon"), Unit("e2", "no match"), Unit("e1", "red beacon again"), Unit("e3", "red, beacon!")]
+    units = [
+        Unit("e1", "a red beacon"),
+        Unit("e2", "no match"),
+        Unit("e1", "red beacon again"),
+        Unit("e3", "red, beacon!"),
+    ]
     units += [Unit("e4", "beacon red"), Unit("e0", "Red Beacons")]
     ix.put("d", units, [])
     assert match_units(ix, "d", "red beacon") == ["e1", "e3", "e0"]  # chronological, each anchor once
@@ -159,7 +170,9 @@ def test_narrow_without_keyword_hits_searches_vectors_in_scope(tmp_path: Path) -
     embedder.overrides["glow"] = embedder.vector("harbour")
     ix.embed_missing(store)
     hits, rem = search(ix, "glow", n=3, store=store, scope={"d1", "d2", "d3", "d4"})
-    assert len(hits) == 3 and all(h.via == {"vector"} for h in hits) and {h.doc for h in hits} <= {"d1", "d2", "d3", "d4"}
+    assert (
+        len(hits) == 3 and all(h.via == {"vector"} for h in hits) and {h.doc for h in hits} <= {"d1", "d2", "d3", "d4"}
+    )
     assert rem.engine == "hybrid" and not rem.or_fallback
 
 
@@ -213,3 +226,19 @@ def test_query_without_words(tmp_path: Path) -> None:
     ix.embed_missing(store)
     assert search(ix, '"" !!')[0] == []
     assert [h.via for h in search(ix, "!!", store=store, fusion="rrf")[0]] == [{"vector"}]
+
+
+def test_rrf_lists_are_at_least_three_n_deep(tmp_path: Path) -> None:
+    """Review fix 8: with n=150 the vector list reaches rank 450, past siftd's fixed 300."""
+    ix, store, embedder = _setup(tmp_path)
+    e = np.eye(DIM, dtype=np.float32)
+    embedder.overrides["beacon"] = e[0]
+    for i in range(500):
+        text = f"doc {i} beacon" if 300 <= i < 450 else f"doc {i}"
+        angle = (i + 1) / 1000
+        embedder.overrides[text] = np.cos(angle) * e[0] + np.sin(angle) * e[1]
+        put_text(ix, f"v{i:03d}", [text])
+    ix.embed_missing(store)
+    hits, _rem = search(ix, "beacon", n=150, store=store, fusion="rrf")
+    by_doc = {h.doc: h for h in hits}
+    assert by_doc["v300"].via == {"vector", "keyword"}  # vector rank 301 is inside the list

@@ -172,7 +172,9 @@ def _hits(conn, picks: list[_Pick], match: str | None) -> list[Hit]:
         if p.unit is not None:
             text, marks = snippets[p.unit]
         anchor = p.anchor if p.anchor is not None else (anchors[0] if anchors else "")
-        out.append(Hit(names[p.doc], p.score, anchor, anchors if p.chunk is not None else (anchor,), kind, text, marks, p.via))
+        out.append(
+            Hit(names[p.doc], p.score, anchor, anchors if p.chunk is not None else (anchor,), kind, text, marks, p.via)
+        )
     return out
 
 

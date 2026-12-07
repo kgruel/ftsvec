@@ -1,0 +1,159 @@
+"""The non-siftd consumer sketch (examples/stream_archiver_search.py), run end to end.
+
+The catalog here is a minimal stand-in for stream-archiver's: a ``catalog_keys`` table,
+a WAL-mode writer, ``mode=ro`` readers with ``sqlite3.Row`` rows, and an injected
+HTTP transport that records every call so the no-retry rule can be checked.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sqlite3
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import ftsvec
+
+from .conftest import StubEmbedder
+
+_PATH = Path(__file__).parent.parent / "examples" / "stream_archiver_search.py"
+_spec = importlib.util.spec_from_file_location("stream_archiver_search", _PATH)
+assert _spec and _spec.loader
+sa = importlib.util.module_from_spec(_spec)
+sys.modules["stream_archiver_search"] = sa
+_spec.loader.exec_module(sa)
+
+
+class Transport:
+    """A fake embedding endpoint: bag-of-words vectors, or a forced status."""
+
+    def __init__(self) -> None:
+        self.status = 200
+        self.calls = 0
+        self.bow = StubEmbedder()
+
+    def __call__(self, path: str, payload: dict) -> tuple[int, dict]:
+        self.calls += 1
+        if self.status != 200:
+            return self.status, {"error": "nope"}
+        return 200, {"data": [{"embedding": self.bow.vector(t).tolist()} for t in payload["input"]]}
+
+
+ITEMS = [
+    sa.Item(
+        "hackernews",
+        "story",
+        "1",
+        "Lanterns over the harbour",
+        "A long read.\n\nAbout harbour lights.",
+        "pg",
+        "lighting",
+    ),
+    sa.Item("hackernews", "comment", "2", "", "I disagree about the beacon placement.", "dang", ""),
+    sa.Item("reddit", "post", "9", "Beacon repair", "How do you fix an old beacon?", "keeper", "maritime repair"),
+    sa.Item("reddit", "post", "10", "Unrelated", "Sourdough starters and flour.", "baker", "bread"),
+]
+
+
+def _catalog(tmp_path: Path, items: list) -> Path:
+    path = tmp_path / "search.db"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute(
+        "CREATE TABLE catalog_keys (platform TEXT, item_type TEXT, item_id TEXT, PRIMARY KEY(platform, item_type, item_id))"
+    )
+    with conn:
+        for platform in sorted({i.platform for i in items}):
+            mine = [i for i in items if i.platform == platform]
+            sa.index_items(conn, platform, mine)
+            conn.executemany(
+                "INSERT INTO catalog_keys VALUES (?, ?, ?)", [(i.platform, i.item_type, i.item_id) for i in mine]
+            )
+    conn.close()
+    return path
+
+
+def _reader(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@pytest.fixture
+def setup(tmp_path: Path):
+    path = _catalog(tmp_path, ITEMS)
+    transport = Transport()
+    vectors = sa.store(tmp_path, sa.HttpEmbedder(transport, model="voyage-3.5-lite", dims=32))
+    writer = sqlite3.connect(path)
+    writer.row_factory = sqlite3.Row
+    with writer:
+        cov = sa.embed_pending(writer, vectors)
+    assert isinstance(cov, ftsvec.Coverage) and cov.vectored == 4
+    return path, transport, vectors
+
+
+def test_search_every_field_and_scope_by_platform(setup) -> None:
+    path, _transport, vectors = setup
+    conn = _reader(path)
+    reply = sa.search_archive(conn, vectors, "beacon")
+    assert {r["id"] for r in reply["results"]} >= {"hackernews/comment/2", "reddit/post/9"}
+    assert sa.search_archive(conn, vectors, "keeper")["results"][0]["id"] == "reddit/post/9"
+    by_author = sa.search_archive(conn, None, "keeper")["results"][0]
+    assert (by_author["id"], by_author["field"], by_author["matched_by"]) == ("reddit/post/9", "author", ["keyword"])
+    assert sa.search_archive(conn, None, "maritime")["results"][0]["field"] == "keywords"
+    scoped = sa.search_archive(conn, vectors, "beacon", platform="reddit")
+    assert {r["id"] for r in scoped["results"]} <= {"reddit/post/9", "reddit/post/10"}
+    assert scoped["results"][0]["highlights"] == ["Beacon"] and scoped["note"] is None
+
+
+def test_outage_degrades_without_retrying(setup) -> None:
+    path, transport, vectors = setup
+    transport.status = 429
+    before = transport.calls
+    reply = sa.search_archive(_reader(path), vectors, "beacon")
+    assert transport.calls == before + 1  # one attempt, no retry loop
+    assert reply["note"] == "keyword results only (embedder-unavailable)"
+    assert {r["matched_by"][0] for r in reply["results"]} == {"keyword"}
+
+
+def test_refused_credentials_are_not_an_outage(setup) -> None:
+    path, transport, vectors = setup
+    transport.status = 401
+    with pytest.raises(sa.EmbedderRefused):
+        sa.search_archive(_reader(path), vectors, "beacon")
+
+
+def test_rebuilding_one_platform_leaves_the_other(setup, tmp_path: Path) -> None:
+    path, transport, vectors = setup
+    writer = sqlite3.connect(path)
+    with writer:
+        sa.index_items(
+            writer, "hackernews", [sa.Item("hackernews", "story", "3", "Fresh story", "Nothing about lights.")]
+        )
+        writer.execute("DELETE FROM catalog_keys WHERE platform = 'hackernews'")
+        writer.execute("INSERT INTO catalog_keys VALUES ('hackernews', 'story', '3')")
+    conn = _reader(path)
+    assert ftsvec.matches(ftsvec.Index(conn), "harbour") == set()
+    assert ftsvec.matches(ftsvec.Index(conn), "beacon") == {"reddit/post/9"}
+    reply = sa.search_archive(conn, vectors, "fresh")
+    assert reply["note"] == "1 items are not embedded yet; they can match by keyword only"
+    transport.status = 503
+    with writer:
+        assert sa.embed_pending(writer, vectors) == "embedding paused: embedding endpoint unavailable (503)"
+    transport.status = 200
+    with writer:
+        cov = sa.embed_pending(writer, vectors)
+    assert isinstance(cov, ftsvec.Coverage) and (cov.docs, cov.vectored, cov.embedded) == (3, 3, 1)
+    # The purged items' vectors are gone from the store after compaction.
+    snap = vectors.snapshot()
+    assert snap is not None and snap.matrix.shape[0] == 3
+
+
+def test_identity_ignores_the_endpoint_host() -> None:
+    laptop = sa.HttpEmbedder(Transport(), model="bge-small", dims=384)
+    homelab = sa.HttpEmbedder(Transport(), model="bge-small", dims=384)
+    assert laptop.identity == homelab.identity == "openai-compatible|bge-small||384"
+    assert np.asarray(Transport().bow.vector("x")).shape == (32,)
