@@ -205,6 +205,9 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
             for doc, rows in by_doc.items()
             if None not in rows
         ]
+        stale = [(doc, store.space) for doc, rows in by_doc.items() if None in rows]
+        if stale:
+            conn.executemany("DELETE FROM searchidx_vrows WHERE doc = ? AND space = ?", stale)
         if maps:
             conn.executemany(
                 "INSERT OR REPLACE INTO searchidx_vrows (doc, space, epoch, rows) VALUES (?, ?, ?, ?)", maps
