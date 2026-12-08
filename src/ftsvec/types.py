@@ -76,7 +76,10 @@ class Hit:
     keyword unit (a snippet; ``marks`` are ``(start, end)`` character offsets into
     ``text``); a hit with no keyword unit carries its chunk's text and no marks.
     ``via`` says how the doc was found, which a chunk with no matching unit does
-    not change.
+    not change. ``cosine`` is the chunk's cosine to the query when ``"vector"`` is
+    in ``via``, else None. Unlike ``score`` it means the same in every list and
+    fusion, so a host can hold a similarity threshold against it (an RRF score is
+    a fused rank, below 0.1).
     """
 
     doc: str
@@ -87,6 +90,7 @@ class Hit:
     text: str
     marks: tuple[tuple[int, int], ...]
     via: frozenset[Via]
+    cosine: float | None
 
 
 @dataclass(frozen=True, slots=True)

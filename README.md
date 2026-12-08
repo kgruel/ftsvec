@@ -59,6 +59,12 @@ returns a float32 array. The library ships no embedder; a consumer writes a smal
 adapter around its own HTTP or local client. `EmbedderUnavailable` is the only
 exception that makes `search()` fall back to keyword search.
 
+A `Hit`'s `score` orders its one list and means nothing outside it: an RRF score
+is a fused rank below 0.1, a narrow score an MMR score. `Hit.cosine` is the hit's
+chunk's cosine to the query whenever the doc was found by vector (None
+otherwise), the same number in every list and fusion, so a host's similarity
+threshold reads `cosine`.
+
 This `Remainder` is `(engine, reason, unvectored, or_fallback)`. It is not the
 `faces` library's `Remainder(kind, note, count, ids)`; a host that uses both
 converts between them at its seam.

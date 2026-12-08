@@ -6,6 +6,8 @@
 
 - `Index.coverage(store)`: a read-only probe of how many docs a search can reach
   by vector, for status checks that must neither write nor embed.
+- `Hit.cosine`: the hit's chunk's cosine to the query when the doc was found by
+  vector. A host's similarity threshold reads it; `score` is list-local.
 
 ### Fixed
 

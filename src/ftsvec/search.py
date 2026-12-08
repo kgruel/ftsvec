@@ -41,6 +41,7 @@ class _Pick:
     chunk: int | None = None
     unit: int | None = None
     anchor: str | None = None
+    cosine: float | None = None
 
 
 def _via(vector: bool, keyword: bool) -> frozenset[Via]:
@@ -197,7 +198,17 @@ def _hits(conn, picks: list[_Pick], match: str | None) -> list[Hit]:
             text, marks = snippets[p.unit]
         anchor = p.anchor if p.anchor is not None else (anchors[0] if anchors else "")
         out.append(
-            Hit(names[p.doc], p.score, anchor, anchors if p.chunk is not None else (anchor,), kind, text, marks, p.via)
+            Hit(
+                names[p.doc],
+                p.score,
+                anchor,
+                anchors if p.chunk is not None else (anchor,),
+                kind,
+                text,
+                marks,
+                p.via,
+                p.cosine,
+            )
         )
     return out
 
@@ -316,6 +327,7 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
                 chunk=int(lay.ord[positions[i]]),
                 unit=kw.unit if kw else None,
                 anchor=kw.anchor if kw else None,
+                cosine=float(scores[i]),
             )
         )
     have = set(vectored.tolist())
@@ -336,7 +348,7 @@ def _rrf(conn, q, n, among, snap, lay, vec, vectored):
     have = set(vectored.tolist())
     depth = max(POOL, 3 * n)
     while True:
-        positions, _scores = vector_top(snap, lay, vec, depth, among)
+        positions, scores = vector_top(snap, lay, vec, depth, among)
         vector = [(int(lay.doc[p]), int(lay.ord[p])) for p in positions]
         keyword = [(r[1], r[0], r[2]) for r in _unit_hits(conn, match, among, depth)] if match else []
         kw_docs = sorted({doc for doc, _u, _a in keyword if doc in have})
@@ -358,7 +370,10 @@ def _rrf(conn, q, n, among, snap, lay, vec, vectored):
     picks = []
     for item in fused:
         via = _via(item.vector_rank is not None, item.keyword_rank is not None)
-        picks.append(_Pick(item.doc, item.fused(), via, chunk=item.chunk, unit=item.unit, anchor=item.anchor))
+        cosine = float(scores[item.vector_rank - 1]) if item.vector_rank is not None else None
+        picks.append(
+            _Pick(item.doc, item.fused(), via, chunk=item.chunk, unit=item.unit, anchor=item.anchor, cosine=cosine)
+        )
     return picks, match, False
 
 

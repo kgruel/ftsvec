@@ -284,6 +284,40 @@ def test_a_hit_anchor_is_one_of_its_anchors(tmp_path: Path, seed: int) -> None:
                     assert all(hit.text[a:b] for a, b in hit.marks)
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_vector_hit_carries_its_chunk_cosine(tmp_path: Path, seed: int) -> None:
+    """A host's similarity threshold (siftd's ``--threshold`` and first-mention gate) reads a
+    chunk's cosine, not ``score``: an RRF score is a fused rank below 0.1, a narrow one an MMR
+    score. ``cosine`` is the hit's chunk's cosine whenever the doc was found by vector, the
+    same number in every fusion, and None otherwise."""
+    embedder = StubEmbedder()
+    store = VectorStore(tmp_path / "v", embedder)
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    text_of = {}
+    for doc, texts in corpus(seed, units=6).items():
+        units = [Unit(f"{doc}#{i}", t) for i, t in enumerate(texts)]
+        ix.put(doc, units, [Chunk(u.text, (u.anchor,)) for u in units])
+        text_of |= {u.anchor: u.text for u in units}
+    ix.embed_missing(store)
+
+    def unit(v: np.ndarray) -> np.ndarray:
+        return v / np.linalg.norm(v)
+
+    seen = 0
+    for q in _queries(seed):
+        qv = unit(embedder.vector(q))
+        assert all(h.cosine is None for h in search(ix, q, n=30)[0])
+        for fusion in FUSIONS:
+            for hit in search(ix, q, n=30, store=store, fusion=fusion)[0]:
+                if "vector" not in hit.via:
+                    assert hit.cosine is None, (q, fusion, hit)
+                    continue
+                (anchor,) = hit.anchors
+                assert hit.cosine == pytest.approx(float(unit(embedder.vector(text_of[anchor])) @ qv), abs=1e-6)
+                seen += 1
+    assert seen
+
+
 # --- Degradation ---------------------------------------------------------------------
 
 
