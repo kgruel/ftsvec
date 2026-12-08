@@ -3,6 +3,11 @@
 ``Index(conn)`` only reads (SELECT probes), so it is safe on a ``mode=ro`` or
 ``query_only`` connection and on a database that has no index yet. Writers call
 ``Index.ensure_schema(conn)`` first.
+
+``put``, ``delete`` and ``embed_missing`` write inside the caller's transaction.
+``ensure_schema`` and ``drop`` land whole: inside the caller's transaction, or, with
+none open, as one unit of their own (SQLite commits any statement run outside a
+transaction; a savepoint makes their several statements one).
 """
 
 from __future__ import annotations
@@ -75,6 +80,26 @@ def reading(conn: sqlite3.Connection) -> Iterator[None]:
             conn.execute("ROLLBACK")
 
 
+@contextmanager
+def _whole(conn: sqlite3.Connection) -> Iterator[None]:
+    """Make a schema change of several statements land whole or not at all.
+
+    Inside the caller's transaction it becomes part of that transaction, so a rollback
+    removes all of it. Outside one, SQLite would commit each statement on its own (as
+    it does any statement outside a transaction): a rollback or crash after the first
+    CREATE then left tables with no meta, and every later open raised SchemaMismatch.
+    A savepoint commits the change as one unit instead.
+    """
+    conn.execute("SAVEPOINT searchidx_schema")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO searchidx_schema")
+        conn.execute("RELEASE searchidx_schema")
+        raise
+    conn.execute("RELEASE searchidx_schema")
+
+
 def _read_meta(conn: sqlite3.Connection) -> dict[str, str] | None:
     """The meta table, or None when the database has no index. SELECT only."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'searchidx_meta'").fetchone() is None:
@@ -95,15 +120,19 @@ class Index:
 
     @classmethod
     def ensure_schema(cls, conn: sqlite3.Connection) -> Index:
-        """Create the index tables if absent (a write), and return the index."""
-        meta = _read_meta(conn)
-        if meta is None:
-            for statement in _TABLES:
-                conn.execute(statement)
-            conn.executemany(
-                "INSERT INTO searchidx_meta (key, value) VALUES (?, ?)",
-                [("schema", SCHEMA), ("generation", "0"), ("holder", secrets.token_hex(16))],
-            )
+        """Create the index tables if absent (a write), and return the index.
+
+        The tables and their meta land as one unit: with the caller's transaction, or
+        on their own when none is open.
+        """
+        if _read_meta(conn) is None:
+            with _whole(conn):
+                for statement in _TABLES:
+                    conn.execute(statement)
+                conn.executemany(
+                    "INSERT INTO searchidx_meta (key, value) VALUES (?, ?)",
+                    [("schema", SCHEMA), ("generation", "0"), ("holder", secrets.token_hex(16))],
+                )
         return cls(conn)
 
     @property
@@ -186,6 +215,7 @@ class Index:
 
 
 def drop(conn: sqlite3.Connection) -> None:
-    """Remove the whole index. A schema change is a drop and a rebuild."""
-    for statement in _DROP:
-        conn.execute(statement)
+    """Remove the whole index, as one unit. A schema change is a drop and a rebuild."""
+    with _whole(conn):
+        for statement in _DROP:
+            conn.execute(statement)

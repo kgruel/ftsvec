@@ -170,3 +170,61 @@ def test_index_never_commits(tmp_path: Path) -> None:
     put_text(ix, "d", ["alpha"])
     conn.rollback()
     assert matches(Index(sqlite3.connect(path)), "alpha") == set()
+
+
+def _tables(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'searchidx%'")}
+
+
+def test_ensure_schema_then_rollback_leaves_a_whole_index(tmp_path: Path) -> None:
+    """Python's sqlite3 runs CREATE outside a transaction, so each table committed on its own and
+    the meta insert waited for the caller: a rollback left tables with no meta, and every later
+    open raised SchemaMismatch. The schema now lands as one unit."""
+    path = tmp_path / "t.db"
+    conn = sqlite3.connect(path)
+    ix = Index.ensure_schema(conn)
+    put_text(ix, "d", ["alpha"])
+    conn.rollback()
+    other = Index(sqlite3.connect(path))
+    assert other.present and other.holder == ix.holder and other.generation == 0
+    assert Index.ensure_schema(sqlite3.connect(path)).holder == ix.holder
+
+
+def test_ensure_schema_inside_a_transaction_is_part_of_it(tmp_path: Path) -> None:
+    path = tmp_path / "t.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE app (x)")
+    conn.execute("INSERT INTO app VALUES (1)")  # the caller's transaction is open
+    Index.ensure_schema(conn)
+    conn.rollback()
+    assert _tables(conn) == set() and not Index(sqlite3.connect(path)).present
+
+
+def _deny(action: int, name: str):
+    def authorizer(code, arg1, *_rest):
+        return sqlite3.SQLITE_DENY if code == action and arg1 == name else sqlite3.SQLITE_OK
+
+    return authorizer
+
+
+def test_a_failed_ensure_schema_leaves_nothing(tmp_path: Path) -> None:
+    """A statement failing halfway (here: refused by an authorizer) undoes the ones before it."""
+    conn = sqlite3.connect(tmp_path / "t.db")
+    conn.set_authorizer(_deny(sqlite3.SQLITE_CREATE_TABLE, "searchidx_vrows"))
+    with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+        Index.ensure_schema(conn)
+    conn.set_authorizer(None)
+    assert _tables(conn) == set() and not conn.in_transaction
+    assert Index.ensure_schema(conn).present
+
+
+def test_a_failed_drop_leaves_the_index_whole(tmp_path: Path) -> None:
+    conn = sqlite3.connect(tmp_path / "t.db")
+    put_text(Index.ensure_schema(conn), "d", ["alpha"])
+    conn.commit()
+    before = _tables(conn)
+    conn.set_authorizer(_deny(sqlite3.SQLITE_DROP_TABLE, "searchidx_docs"))
+    with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+        drop(conn)
+    conn.set_authorizer(None)
+    assert _tables(conn) == before and matches(Index(conn), "alpha") == {"d"}
