@@ -25,12 +25,12 @@ def test_add_normalizes_and_dedupes(store: VectorStore) -> None:
     raw = _vectors(3)
     assert store.add(["a", "b", "a"], raw) == 2
     assert store.add(["a", "c"], _vectors(2, 1)) == 1
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None and snap.matrix.shape == (3, DIM)
     expected = raw[0] / np.linalg.norm(raw[0])
     np.testing.assert_array_equal(snap.matrix[0], expected.astype(np.float32))
     assert np.allclose(np.linalg.norm(snap.matrix, axis=1), 1.0, atol=1e-6)
-    epoch, rows = store.rows_for([chunk_key("a"), chunk_key("c"), chunk_key("zz")])
+    epoch, rows = store._rows_for([chunk_key("a"), chunk_key("c"), chunk_key("zz")])
     assert epoch == 0 and rows == {chunk_key("a"): 0, chunk_key("c"): 2}
 
 
@@ -51,7 +51,7 @@ def test_add_refuses_bad_vectors(store: VectorStore, bad: np.ndarray) -> None:
     row is always unit-length."""
     with pytest.raises(ValueError):
         store.add(["a"], bad)
-    assert store.snapshot() is None
+    assert store._snapshot() is None
 
 
 def test_add_refuses_another_dimension(store: VectorStore) -> None:
@@ -67,7 +67,7 @@ def test_uncommitted_tail_is_dropped_only_under_the_write_lock(store: VectorStor
     with open(path, "ab") as fh:
         fh.write(b"\xff" * (DIM * 4 * 3 + 7))  # a writer died after appending, before committing
     torn = path.stat().st_size
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None and snap.matrix.shape[0] == 2
     assert path.stat().st_size == torn  # reading changed nothing
 
@@ -82,7 +82,7 @@ def test_uncommitted_tail_is_dropped_only_under_the_write_lock(store: VectorStor
     new = _vectors(1, 5)
     assert slow.add(["c"], new) == 1
     assert path.stat().st_size == HEADER + 3 * DIM * 4
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None
     np.testing.assert_allclose(snap.matrix[2], new[0] / np.linalg.norm(new[0]), rtol=1e-6)
 
@@ -105,7 +105,7 @@ def test_a_crash_before_the_first_commit_leaves_a_usable_store(store: VectorStor
     (store.dir / "vectors.0.f32").write_bytes(left)
     raw = _vectors(2, 3)
     assert store.add(["a", "b"], raw) == 2
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None and snap.matrix.shape == (2, DIM)
     np.testing.assert_allclose(snap.matrix[1], raw[1] / np.linalg.norm(raw[1]), rtol=1e-6)
 
@@ -140,7 +140,7 @@ def test_identity_mismatch_is_refused(tmp_path: Path) -> None:
     conn.execute("UPDATE meta SET value = 'two' WHERE key = 'identity'")
     conn.commit()
     with pytest.raises(ValueError, match="another vector space"):
-        a.snapshot()
+        a._snapshot()
 
 
 def _two_indexes(tmp_path: Path, embedder: StubEmbedder) -> tuple[Index, Index, VectorStore]:
@@ -259,7 +259,7 @@ def test_compaction_never_blinds_a_read_only_index(tmp_path: Path, embedder: Stu
     one.embed_missing(store)
     one.conn.commit()
     assert store.compact(one, two) == 1
-    assert store.snapshot() is not None and store.snapshot().epoch == 1  # type: ignore[union-attr]
+    assert store._snapshot() is not None and store._snapshot().epoch == 1  # type: ignore[union-attr]
     after = search(reader, "lantern meadow", store=store, fusion="rrf")
     assert after == before
     assert after[1].engine == "hybrid" and after[1].reason is None

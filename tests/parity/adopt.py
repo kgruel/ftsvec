@@ -137,14 +137,14 @@ def _check_sidecar(embed_db: Path, store: ftsvec.VectorStore, keys, rowids, ids,
 
     Returns how many rows were compared (every chunk but the reassigned ones).
     """
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None
     side = np.memmap(embed_db.with_name(f"{embed_db.stem}.vectors.f32"), dtype="<f4", mode="r", offset=SIDECAR_HEADER)
     side = side.reshape(-1, snap.dim)
     rows = np.memmap(embed_db.with_name(f"{embed_db.stem}.vectors.rows"), dtype=SIDECAR_ROW, mode="r", offset=48)
     pos = np.searchsorted(rows["rowid"], np.asarray(rowids, dtype=np.int64))
     assert np.array_equal(rows["id"][pos], np.array([i.encode() for i in ids], dtype="S32"))
-    _epoch, at = store.rows_for(set(keys))
+    _epoch, at = store._rows_for(set(keys))
     keep = np.array([cid not in reassigned for cid in ids])
     store_rows = np.array([at[k] for k in keys], dtype=np.int64)
     assert np.array_equal(np.asarray(snap.matrix[store_rows[keep]]), np.asarray(side[pos[keep]]))

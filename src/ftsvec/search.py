@@ -257,7 +257,7 @@ def _search(index, q, n, scope, store, fusion) -> tuple[list[Hit], Remainder]:
     reason = "no-store" if store is None else None
     snap = lay = vec = None
     if store is not None:
-        snap = store.snapshot()
+        snap = store._snapshot()
         lay = layout(index, store, snap) if snap is not None else None
         if lay is None or len(lay.doc) == 0:
             reason = "no-vectors"

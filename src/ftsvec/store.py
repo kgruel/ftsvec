@@ -96,7 +96,7 @@ class VectorStore:
     def _path(self, epoch: int) -> Path:
         return self.dir / f"vectors.{epoch}.f32"
 
-    def snapshot(self) -> Snapshot | None:
+    def _snapshot(self) -> Snapshot | None:
         """The committed rows, or None when the space has none. Never writes."""
         conn = self._read()
         if conn is None:
@@ -120,7 +120,7 @@ class VectorStore:
         finally:
             conn.close()
 
-    def rows_for(self, keys: Iterable[bytes]) -> tuple[int, dict[bytes, int]]:
+    def _rows_for(self, keys: Iterable[bytes]) -> tuple[int, dict[bytes, int]]:
         """``(epoch, {key: row})`` for the keys the store holds, read in one transaction."""
         conn = self._read()
         if conn is None:
@@ -138,7 +138,7 @@ class VectorStore:
         finally:
             conn.close()
 
-    def forward(self, since: int, until: int) -> np.ndarray | None:
+    def _forward(self, since: int, until: int) -> np.ndarray | None:
         """Where rows of epoch ``since`` live at epoch ``until`` (-1 = compacted away).
 
         None when a map it needs is missing (the rows are then unusable).

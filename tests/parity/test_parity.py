@@ -288,7 +288,7 @@ class Judge:
         self.lane = lane
         self.a = lane.adopted
         self.conn = self.a.index.conn
-        self.snap = self.a.store.snapshot()
+        self.snap = self.a.store._snapshot()
         assert self.snap is not None
         self.lay = layout(self.a.index, self.a.store, self.snap)
         self.names = dict(self.conn.execute("SELECT ord, doc FROM searchidx_docs"))
@@ -659,7 +659,7 @@ def test_chunker_change_keeps_vectors(lane: Lane) -> None:
     cov = ix.embed_missing(stored)
     embedder = stored.embedder
     assert isinstance(embedder, Counting)
-    _epoch, already = lane.adopted.store.rows_for(ftsvec_key(t) for t in new_texts)
+    _epoch, already = lane.adopted.store._rows_for(ftsvec_key(t) for t in new_texts)
     assert cov.embedded == len(embedder.texts) == len(new_texts) - len(already)
     assert set(embedder.texts) == new_texts - {t for t in new_texts if ftsvec_key(t) in already}
     assert cov.vectored == cov.docs

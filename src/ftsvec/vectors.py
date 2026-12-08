@@ -75,7 +75,7 @@ def layout(index: Index, store: VectorStore, snap: Snapshot) -> Layout:
     epochs = np.repeat(np.fromiter((r[1] for r in rows), dtype=np.int64, count=len(rows)), lengths)
     for epoch in np.unique(epochs[epochs != snap.epoch]):
         at = epochs == epoch
-        moved = store.forward(int(epoch), snap.epoch) if epoch < snap.epoch else None
+        moved = store._forward(int(epoch), snap.epoch) if epoch < snap.epoch else None
         if moved is None:
             row[at] = -1
         else:
@@ -104,7 +104,7 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
     conn = index.conn
     assert index.holder is not None
     store._register(index.holder)
-    current = store.rows_for(())[0]
+    current = store._rows_for(())[0]
     todo = [
         r[0]
         for r in conn.execute(
@@ -122,7 +122,7 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
             "SELECT doc, sha, text FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?)) ORDER BY doc, ord",
             (json.dumps(batch),),
         ).fetchall()
-        epoch, found = store.rows_for({r[1] for r in chunks})
+        epoch, found = store._rows_for({r[1] for r in chunks})
         reused.update(found)
         missing = list({r[1]: r[2] for r in chunks if r[1] not in found}.items())
         if budget is not None:
@@ -132,7 +132,7 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
             store.add(texts, store.embedder.embed(texts, "document"))
             embedded += len(texts)
         if missing:
-            epoch, found = store.rows_for({r[1] for r in chunks})
+            epoch, found = store._rows_for({r[1] for r in chunks})
         by_doc: dict[int, list[int | None]] = {}
         for doc, sha, _text in chunks:
             by_doc.setdefault(doc, []).append(found.get(sha))
@@ -156,7 +156,7 @@ def coverage(index: Index, store: VectorStore) -> Coverage:
         return Coverage(docs=0, vectored=0, embedded=0, reused=0)
     with reading(index.conn):
         docs = index.conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
-        snap = store.snapshot()
+        snap = store._snapshot()
         vectored = 0 if snap is None else len(np.unique(layout(index, store, snap).doc))
     return Coverage(docs=docs, vectored=vectored, embedded=0, reused=0)
 
@@ -176,7 +176,7 @@ def doc_vectors(
     if not index.present:
         return empty
     with reading(index.conn):
-        snap = store.snapshot()
+        snap = store._snapshot()
         return empty if snap is None else _doc_vectors(index, store, snap, docs, kinds)
 
 

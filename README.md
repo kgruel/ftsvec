@@ -45,7 +45,7 @@ runs its demo, and `tests/test_example_stream_archiver.py` runs it end to end.
 | `Index.coverage(store)` → `Coverage` | How many docs the index holds and how many a search can reach by vector. Never writes or embeds, so it suits a status probe on a `mode=ro` connection. |
 | `Index.hashes()`, `Index.generation` | The text keys the index refers to, and a counter bumped by every write that changes what a read returns: a changed put, a delete, an `embed_missing` that mapped docs (a cheap fingerprint). |
 | `drop(conn)` | Removes the whole index. A schema change is a drop and a rebuild. |
-| `VectorStore(root, embedder)` | The durable vector cache for one embedder identity. It has `add(texts, vectors)`, `compact(*indexes)` and `forget(holder)`. |
+| `VectorStore(root, embedder)` | The durable vector cache for one embedder identity. It has `add(texts, vectors)`, `compact(*indexes)`, `holders()` (the indexes registered with it, which `compact` requires) and `forget(holder)` (for a registered index that no longer exists). |
 | `search(index, q, *, n, scope, store, fusion)` → `(list[Hit], Remainder)` | The `n` best docs. `store=None` is keyword-only. `fusion` is `"narrow"` or `"rrf"`. |
 | `matches(index, q, *, scope)` → `set[str]` | Every doc with a unit that holds all the terms. Strict AND, no fallback. |
 | `match_units(index, doc, phrase)` → `list[str]` | The anchors of `doc`'s units that contain `phrase`, in unit order. |

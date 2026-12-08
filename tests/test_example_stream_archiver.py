@@ -183,7 +183,7 @@ def test_rebuilding_one_platform_leaves_the_other(setup, tmp_path: Path) -> None
         cov = sa.embed_pending(writer, vectors)
     assert isinstance(cov, ftsvec.Coverage) and (cov.docs, cov.vectored, cov.embedded) == (3, 3, 1)
     # The purged items' vectors are gone from the store after compaction.
-    snap = vectors.snapshot()
+    snap = vectors._snapshot()
     assert snap is not None and snap.matrix.shape[0] == 3
 
 

@@ -9,6 +9,12 @@
 - `Hit.cosine`: the hit's chunk's cosine to the query when the doc was found by
   vector. A host's similarity threshold reads it; `score` is list-local.
 
+### Changed
+
+- `VectorStore.snapshot`, `rows_for` and `forward` are private (`_snapshot` and
+  so on): the library's own read helpers, never part of the contract. `holders()`
+  stays public and is documented, since finding an index to `forget` needs it.
+
 ### Fixed
 
 - Narrow scores never rise along a list, even after deepening.

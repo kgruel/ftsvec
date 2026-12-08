@@ -76,7 +76,7 @@ def _with_irrelevant(ix: Index, embedder: StubEmbedder, q: str, cosine: float) -
 def test_irrelevance(tmp_path: Path, seed: int, cosine: float) -> None:
     ix, store, embedder, texts = _hybrid(tmp_path, seed)
     q = random.Random(seed).choice(WORDS)
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None
     qv = embedder.vector(q) / np.linalg.norm(embedder.vector(q))
 
@@ -90,7 +90,7 @@ def test_irrelevance(tmp_path: Path, seed: int, cosine: float) -> None:
     before = {k: top(k) for k in range(1, positive + 1)}
     doc = _with_irrelevant(ix, embedder, q, cosine)
     ix.embed_missing(store)
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None
     assert {k: top(k) for k in range(1, positive + 1)} == before
 
@@ -212,7 +212,7 @@ def _crowded(tmp_path: Path, long_docs: int, short_have_term: bool) -> tuple[Ind
 
 
 def _first_pool_docs(ix: Index, store: VectorStore, embedder: StubEmbedder, k: int) -> int:
-    snap = store.snapshot()
+    snap = store._snapshot()
     assert snap is not None
     lay = layout(ix, store, snap)
     qv = embedder.vector("beacon") / np.linalg.norm(embedder.vector("beacon"))
@@ -384,7 +384,7 @@ def test_only_embedder_unavailable_degrades(tmp_path: Path) -> None:
 
 def _dump(ix: Index, store: VectorStore) -> dict:
     """Everything the index holds, by content: doc ords, unit ids and store rows are addresses, not content."""
-    snap = store.snapshot()
+    snap = store._snapshot()
     conn = ix.conn
     out: dict = {}
     for ord_, doc in conn.execute("SELECT ord, doc FROM searchidx_docs ORDER BY doc"):
@@ -512,7 +512,7 @@ def test_chunker_change_keeps_vectors_whose_text_did_not_change(tmp_path: Path) 
 
     other = VectorStore(tmp_path / "v", StubEmbedder("stub|bow|v1|32|prefix=passage:"))
     assert other.space != store.space  # another input prefix is another space
-    assert other.rows_for([chunk_key(t[0])])[1] == {}
+    assert other._rows_for([chunk_key(t[0])])[1] == {}
 
 
 def test_dump_helper_sees_content(tmp_path: Path) -> None:

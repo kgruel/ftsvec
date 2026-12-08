@@ -193,3 +193,21 @@ def test_public_surface() -> None:
         "search",
         "window",
     }
+
+
+def test_public_methods() -> None:
+    """The classes' public names are the README's; the library's own read helpers are private."""
+
+    def public(cls: type) -> set[str]:
+        return {name for name in vars(cls) if not name.startswith("_")}
+
+    assert public(ftsvec.VectorStore) == {"add", "compact", "forget", "holders"}
+    assert public(ftsvec.Index) == {
+        "coverage",
+        "delete",
+        "embed_missing",
+        "ensure_schema",
+        "generation",
+        "hashes",
+        "put",
+    }
