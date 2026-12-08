@@ -10,6 +10,7 @@ import pytest
 
 import ftsvec
 from ftsvec import Chunk, Index, Unit, VectorStore, match_units, matches, search
+from ftsvec.rank import K_KW, K_VEC
 
 from .conftest import DIM, StubEmbedder, put_text
 
@@ -146,6 +147,18 @@ def test_rrf_bridges_a_duplicate_anchor_unit_to_its_chunk(tmp_path: Path) -> Non
     (hit,), _rem = search(ix, "beacon", n=1, store=store, fusion="rrf")
     assert (hit.anchor, hit.anchors, hit.via) == ("e1", ("e1",), {"keyword", "vector"})
     assert hit.text == "the beacon is lit"
+
+
+def test_rrf_chunk_takes_the_best_rank_of_the_units_it_covers(tmp_path: Path) -> None:
+    """A chunk covering two matching units lends itself the better keyword rank (siftd's bridge
+    keeps a chunk's best), and the hit's anchor and snippet come from that unit."""
+    ix, store, _embedder = _setup(tmp_path)
+    units = [Unit("u1", "beacon beacon beacon"), Unit("u2", "beacon lantern harbour quiet morning tide")]
+    ix.put("d", units, [Chunk("the whole exchange", ("u1", "u2"))])
+    ix.embed_missing(store)
+    (hit,), _rem = search(ix, "beacon", n=1, store=store, fusion="rrf")
+    assert (hit.anchor, hit.via) == ("u1", {"keyword", "vector"})
+    assert hit.score == pytest.approx(1 / (K_VEC + 1) + 1 / (K_KW + 1))
 
 
 def test_unit_no_chunk_covers_enters_rrf_on_its_own(tmp_path: Path) -> None:
