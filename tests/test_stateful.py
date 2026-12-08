@@ -292,6 +292,8 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         fusion=st.sampled_from(("narrow", "rrf")),
     )
     def check_queries(self, k: int, q: str, n: int, scope: set[str] | None, fusion: str) -> None:
+        if not self._vectored_docs(k) and self._vectored_docs(1 - k):
+            k = 1 - k
         ix = self.ixs[k]
         if scope is not None:
             assert ftsvec.matches(ix, q, scope=scope) == ftsvec.matches(ix, q) & scope

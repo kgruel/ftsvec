@@ -1,9 +1,8 @@
-"""Shared fixtures: an in-memory index, a deterministic stub embedder, a small corpus."""
+"""Shared fixtures: an in-memory index, a deterministic stub embedder, and put_text."""
 
 from __future__ import annotations
 
 import hashlib
-import random
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
@@ -79,22 +78,3 @@ def put_text(ix: Index, doc: str, texts: Sequence[str], *, kind: str = "") -> li
         chunks = [replace(c, kind=kind) for c in chunks]
     ix.put(doc, units, chunks)
     return units
-
-
-WORDS = (
-    "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar "
-    "papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu"
-).split()
-
-
-def corpus(seed: int, docs: int = 40, units: int = 4, words: int = 6) -> dict[str, list[str]]:
-    """A deterministic random corpus: doc id -> unit texts."""
-    rng = random.Random(seed)
-    return {
-        f"doc-{i:03d}": [" ".join(rng.choice(WORDS) for _ in range(words)) for _ in range(units)] for i in range(docs)
-    }
-
-
-def load(ix: Index, docs: dict[str, list[str]]) -> None:
-    for doc, texts in docs.items():
-        put_text(ix, doc, texts)

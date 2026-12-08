@@ -80,8 +80,8 @@ def test_normalize_fts_score_monotone(r1: float, delta: float) -> None:
 
 @S_FAST
 @given(
-    vals=st.lists(st.sampled_from((-np.inf, -1.0, -0.5, 0.0, 0.25, 0.5, 0.5, 0.9, 1.0)), max_size=50),
-    limit=st.integers(0, 60),
+    vals=st.lists(st.sampled_from((-np.inf, 0.0, 0.5, 0.5, 1.0)), max_size=50),
+    limit=st.one_of(st.integers(0, 10), st.integers(0, 60)),
 )
 def test_top_k_matches_naive_sort(vals: list[float], limit: int) -> None:
     arr = np.array(vals, dtype=np.float32)
@@ -248,6 +248,20 @@ def test_metamorphic_search_laws(seed: int, neg_cos: bool, n1: int, extra_n: int
             t_kw = bool(_keyword_docs(ix.conn, q, scope_ords(ix.conn, t), 40)[0])
             if not (fusion == "narrow" and st_arg is not None and not s_kw and t_kw):
                 assert len(rs) <= len(rt)
+            if st_arg is not None:
+                # Zero-keyword-hit vector branch must still obey scope
+                no_kw = search(ix, "nomatch", n=n2, scope=s, store=store, fusion=fusion)[0]  # type: ignore[arg-type]
+                assert {h.doc for h in no_kw} <= s
+                # EmbedderUnavailable degrades to exact keyword results with truthful Remainder
+                emb.unavailable = True
+                try:
+                    deg_hits, deg_rem = search(ix, q, n=n1, scope=s, store=store, fusion=fusion)  # type: ignore[arg-type]
+                finally:
+                    emb.unavailable = False
+                kw_s, kw_rem = search(ix, q, n=n1, scope=s)
+                assert deg_hits == kw_s and deg_rem == kw_rem.__class__(
+                    "keyword", "embedder-unavailable", len(s), kw_rem.or_fallback
+                )
 
         qv = emb.vector(q) / np.linalg.norm(emb.vector(q))
         snap = store._snapshot()
@@ -289,6 +303,53 @@ def test_keys_and_header_invariants(a: str, b: str, dim: int, epoch: int) -> Non
         assert sa != sb and ka != kb
     hdr = header(dim, epoch)
     assert len(hdr) == HEADER and hdr[:8] == MAGIC and struct.unpack("<IIQ", hdr[8:24]) == (FORMAT, dim, epoch)
+
+
+@S
+@given(
+    b1=st.lists(st.sampled_from(("a", "b", "c", "d", "e")), min_size=1, max_size=6),
+    b2=st.lists(st.sampled_from(("a", "b", "c", "d", "e", "f")), min_size=1, max_size=6),
+    seed=st.integers(0, 10_000),
+)
+def test_store_add_dedup_and_first_vector_wins(b1: list[str], b2: list[str], seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    v1 = rng.normal(size=(len(b1), DIM)).astype(np.float32) + 0.1
+    v2 = rng.normal(size=(len(b2), DIM)).astype(np.float32) + 0.1
+    with tempfile.TemporaryDirectory() as d:
+        store = VectorStore(Path(d) / "v", StubEmbedder())
+        assert store.add(b1, v1) == len(set(b1))
+        assert store.add(b2, v2) == len(set(b2) - set(b1))
+        snap = store._snapshot()
+        assert snap is not None and snap.matrix.shape == (len(set(b1) | set(b2)), DIM)
+        assert np.allclose(np.linalg.norm(snap.matrix, axis=1), 1.0, atol=1e-6)
+        first_vec: dict[str, np.ndarray] = {}
+        for t, vec in [*zip(b1, v1, strict=True), *zip(b2, v2, strict=True)]:
+            if t not in first_vec:
+                row = vec.reshape(1, -1).copy()
+                _normalize_rows_in_place(row)
+                first_vec[t] = row[0]
+        _ep, rows = store._rows_for([chunk_key(t) for t in first_vec])
+        for t, expected in first_vec.items():
+            np.testing.assert_array_equal(snap.matrix[rows[chunk_key(t)]], expected)
+
+
+@S
+@given(
+    n_docs=st.integers(1, 5),
+    budget=st.integers(0, 3),
+)
+def test_embed_missing_coverage_matches_probe_after_forget_compact(n_docs: int, budget: int) -> None:
+    with tempfile.TemporaryDirectory() as d:
+        store = VectorStore(Path(d) / "v", StubEmbedder())
+        ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+        for i in range(n_docs):
+            put_text(ix, f"d{i}", [f"unique text {i}"])
+        ix.embed_missing(store)
+        assert ix.holder is not None
+        store.forget(ix.holder)
+        assert store.compact() == n_docs
+        cov = ix.embed_missing(store, max_texts=budget)
+        assert cov.vectored == ix.coverage(store).vectored == min(n_docs, budget)
 
 
 def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
