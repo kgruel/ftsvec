@@ -69,13 +69,14 @@ class Hit:
     """One document in a result list.
 
     ``score`` orders this one list (it never rises along it) and means nothing across
-    lists. ``anchor`` is the
-    best keyword unit's anchor when the doc was found by keyword, else the chunk's
-    first anchor. ``text``/``marks`` come from that same keyword unit (a snippet;
-    ``marks`` are ``(start, end)`` character offsets into ``text``); a hit with no
-    keyword unit carries its chunk's text and no marks. ``anchors``/``kind`` come
-    from the hit's chunk; a keyword-only hit has ``anchors == (anchor,)`` and
-    ``kind == ""``.
+    lists. ``anchors``/``kind`` come from the hit's chunk; a hit with no chunk (found
+    by keyword only) has ``anchors == (anchor,)`` and ``kind == ""``. ``anchor`` is
+    always one of ``anchors``: the best keyword unit's anchor among those the chunk
+    covers, else the chunk's first anchor. ``text``/``marks`` come from that same
+    keyword unit (a snippet; ``marks`` are ``(start, end)`` character offsets into
+    ``text``); a hit with no keyword unit carries its chunk's text and no marks.
+    ``via`` says how the doc was found, which a chunk with no matching unit does
+    not change.
     """
 
     doc: str

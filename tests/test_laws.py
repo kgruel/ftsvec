@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ftsvec import EmbedderUnavailable, Index, VectorStore, matches, search
+from ftsvec import Chunk, EmbedderUnavailable, Index, Unit, VectorStore, matches, search
 from ftsvec.keys import chunk_key
 from ftsvec.vectors import layout, vector_top
 
@@ -262,6 +262,26 @@ def test_scores_never_rise_on_crowded_pools(tmp_path: Path) -> None:
         for fusion in FUSIONS:
             for n in (5, 15):
                 assert _falls(search(ix, "beacon", n=n, store=store, fusion=fusion)[0]), (fusion, n)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_hit_anchor_is_one_of_its_anchors(tmp_path: Path, seed: int) -> None:
+    """A host reads both: siftd marks the matched turn from ``anchor`` and enriches exchanges
+    from ``anchors``. Docs here have one chunk per unit, so the doc's best keyword unit and the
+    chunk a fusion chose are often different turns."""
+    embedder = StubEmbedder()
+    store = VectorStore(tmp_path / "v", embedder)
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    for doc, texts in corpus(seed, units=6).items():
+        units = [Unit(f"{doc}#{i}", t) for i, t in enumerate(texts)]
+        ix.put(doc, units, [Chunk(u.text, (u.anchor,)) for u in units])
+    ix.embed_missing(store)
+    for q in _queries(seed):
+        for n in (1, 5, 30):
+            for st, fusion in ((None, "narrow"), (store, "narrow"), (store, "rrf")):
+                for hit in search(ix, q, n=n, store=st, fusion=fusion)[0]:  # type: ignore[arg-type]
+                    assert hit.anchor in hit.anchors, (q, n, fusion, hit)
+                    assert all(hit.text[a:b] for a, b in hit.marks)
 
 
 # --- Degradation ---------------------------------------------------------------------

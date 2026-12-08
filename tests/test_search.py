@@ -467,3 +467,25 @@ def test_rrf_deepening_can_reorder_what_it_held(tmp_path: Path) -> None:
     assert [h.doc for h in six] == ["crowd_0", "doc_a", "doc_b", "crowd_1", "crowd_2", "doc_d"]
     for hits in (five, six):
         assert [h.score for h in hits] == sorted((h.score for h in hits), reverse=True)
+
+
+def test_narrow_hit_takes_its_anchor_from_the_chunk_it_chose(tmp_path: Path) -> None:
+    """u1 is the doc's best keyword unit; MMR chose the chunk over u2, a different turn. The hit
+    shows u2 (it matches too), or, when the chosen chunk covers no matching unit, the chunk."""
+    ix, store, embedder = _setup(tmp_path)
+    e = np.eye(DIM, dtype=np.float32)
+    embedder.overrides["beacon"] = e[0]
+    units = [Unit("u1", "beacon beacon"), Unit("u2", "a beacon among other words"), Unit("u3", "nothing here")]
+    embedder.overrides["first turn"] = e[1]
+    embedder.overrides["second turn"] = e[0]
+    ix.put("d", units, [Chunk("first turn", ("u1",), "a"), Chunk("second turn", ("u2",), "b")])
+    ix.embed_missing(store)
+    (hit,), _rem = search(ix, "beacon", n=1, store=store)
+    assert (hit.anchor, hit.anchors, hit.kind, hit.via) == ("u2", ("u2",), "b", {"vector", "keyword"})
+    assert hit.text == "a beacon among other words" and [hit.text[a:b] for a, b in hit.marks] == ["beacon"]
+    embedder.overrides["third turn"] = e[0]
+    ix.put("d", units, [Chunk("first turn", ("u1",), "a"), Chunk("third turn", ("u3",), "c")])
+    ix.embed_missing(store)
+    (hit,), _rem = search(ix, "beacon", n=1, store=store)
+    assert (hit.anchor, hit.anchors, hit.kind, hit.via) == ("u3", ("u3",), "c", {"vector", "keyword"})
+    assert (hit.text, hit.marks) == ("third turn", ())

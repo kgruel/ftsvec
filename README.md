@@ -151,6 +151,9 @@ Each of these is held by a test in `tests/`.
     docs. RRF's deepening may reorder the docs it held, because deeper lists add
     rank contributions to them.
   - Scores never rise along a list, whichever fusion made it.
+- **A hit's anchor is one of its anchors.** `Hit.anchor in Hit.anchors` for every
+  hit, so a host marking the matched turn and a host enriching the chunk's turns
+  agree.
 - **Laws.** These are property-tested with a stub embedder: irrelevance, filter
   monotonicity, degradation, determinism and cache transparency, content
   addressing, and a total grammar. Each stated exception has its own test.

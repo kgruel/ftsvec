@@ -29,6 +29,9 @@
 - The OR fallback is decided on the whole index alone, as the README states:
   it no longer depends on `n`, so a keyword search's first hits no longer change
   with `n`, and a degraded narrow search matches the same form as a healthy one.
+- A hit's `anchor` is always one of its `anchors`. A narrow hit paired the doc's
+  best keyword unit with the chunk MMR chose, which in a long doc could be another
+  turn; it now takes the best matching unit that chunk covers, or the chunk.
 
 ## [0.1.0] - unreleased
 

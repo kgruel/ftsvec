@@ -151,6 +151,26 @@ def _snippets(conn, match: str | None, units: list[int]) -> dict[int, tuple[str,
     return out
 
 
+def _covered_unit(conn, match: str | None, doc: int, anchors: tuple[str, ...]) -> tuple[int | None, str | None]:
+    """The best matching unit of ``doc`` among those a chunk covers, as ``(unit, anchor)``.
+
+    A narrow hit pairs the doc's best keyword unit with the chunk MMR chose, and in a
+    long doc they can be different turns. A hit's anchor is always one of its
+    chunk's anchors, so the unit is taken from what the chunk covers; ``(None,
+    None)`` when it covers none that matches (the hit then shows the chunk).
+    """
+    if match is None:
+        return None, None
+    lo, hi = conn.execute("SELECT MIN(id), MAX(id) FROM searchidx_units WHERE doc = ?", (doc,)).fetchone()
+    row = conn.execute(
+        "SELECT u.id, u.anchor FROM searchidx_fts CROSS JOIN searchidx_units u ON u.id = searchidx_fts.rowid"
+        " WHERE searchidx_fts MATCH ? AND searchidx_fts.rowid BETWEEN ? AND ? AND u.doc = ?"
+        " AND u.anchor IN (SELECT value FROM json_each(?)) ORDER BY searchidx_fts.rank, u.id LIMIT 1",
+        (match, lo, hi, doc, json.dumps(anchors)),
+    ).fetchone()
+    return (row[0], row[1]) if row else (None, None)
+
+
 def _hits(conn, picks: list[_Pick], match: str | None) -> list[Hit]:
     docs = json.dumps(sorted({p.doc for p in picks}))
     names = dict(
@@ -163,6 +183,8 @@ def _hits(conn, picks: list[_Pick], match: str | None) -> list[Hit]:
                 "SELECT anchors, kind, text FROM searchidx_chunks WHERE doc = ? AND ord = ?", (p.doc, p.chunk)
             ).fetchone()
             chunks[(p.doc, p.chunk)] = (tuple(json.loads(anchors)), kind, text)
+            if p.anchor is not None and p.anchor not in chunks[(p.doc, p.chunk)][0]:
+                p.unit, p.anchor = _covered_unit(conn, match, p.doc, chunks[(p.doc, p.chunk)][0])
     snippets = _snippets(conn, match, [p.unit for p in picks if p.unit is not None])
     out = []
     for p in picks:
