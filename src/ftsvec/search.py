@@ -103,10 +103,9 @@ def _keyword_docs(conn, q: str, among: np.ndarray | None, want: int) -> tuple[li
     return _doc_recall(conn, anyof, among, want), anyof, True
 
 
+# Lifted verbatim from siftd src/siftd/api/search.py at 692be278.
 def _normalize_fts_score(rank: float) -> float:
-    """Lifted verbatim from siftd ``api/search.py`` at 692be278.
-
-    Map a bm25 rank to a bounded (0,1) score, monotone-increasing with quality.
+    """Map a bm25 rank to a bounded (0,1) score, monotone-increasing with quality.
 
     FTS5 ranks are negative and more-negative = better; ``abs(rank)/(1+abs(rank))``
     is bounded and rises with ``|rank|``, so the best (most-negative) hit carries

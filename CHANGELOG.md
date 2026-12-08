@@ -1,0 +1,41 @@
+# Changelog
+
+## [Unreleased]
+
+## [0.1.0] - unreleased
+
+First version, built from siftd at `692be278` (see the README's Provenance section).
+
+### Added
+
+- `Index` keeps external-content FTS5 units, chunks and a per-doc vector row map
+  in the caller's SQLite connection.
+  - `Index(conn)` only reads.
+  - `Index.ensure_schema(conn)` is the only schema write.
+  - `put` and `delete` work per doc.
+  - `embed_missing` embeds only texts the store lacks.
+  - `generation` is a cheap change fingerprint.
+- `VectorStore` is a durable, content-addressed float32 store with one directory
+  per embedder identity.
+  - Rows are keyed on `sha256` of the chunk text.
+  - `add()` validates and normalizes vectors.
+  - Only a writer holding `BEGIN IMMEDIATE` drops a torn tail.
+  - `compact()` requires every registered index and records where rows moved, so
+    a reader on an older epoch keeps its vectors.
+- `search()` offers two fusions.
+  - `narrow` is keyword recall of `max(40, n)` docs, then MMR with λ 0.7.
+  - `rrf` is reciprocal-rank fusion with k 20/20 over lists `max(300, 3n)` deep.
+  - Both return one hit per doc, deepen until they hold `n` docs, and break ties
+    on `(doc id, chunk ord)`.
+  - `Remainder` reports what ran and what the list could not cover.
+- `matches()` filters by strict AND.
+- `match_units()` returns a doc's units matching a phrase, in chronological order.
+- `parse_query()` is a total query grammar: `word`, `word*`, `"phrase"` and
+  `"phrase"*`.
+- `doc_vectors()` returns per-doc mean vectors with a kind fallback and chunk
+  counts.
+- `window()` is the chunking helper, with siftd's chunker lifted verbatim.
+- `examples/stream_archiver_search.py` is a consumer outside siftd, runnable as a
+  script.
+- `tests/parity/` is an opt-in lane against siftd's own search on a frozen
+  snapshot.
