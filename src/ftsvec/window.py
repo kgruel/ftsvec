@@ -19,9 +19,10 @@ def window(units: Sequence[Unit], *, target: int = 256, max: int = 384, overlap:
 
     A unit longer than ``max`` is split at sentence then word boundaries with
     ``overlap`` tokens of carry-over; each piece names that unit's anchor. A chunk's
-    anchors are its units' anchors in order, each once.
+    anchors are its units' anchors in order, each once. A unit that is empty or only
+    whitespace has nothing to embed and is skipped (siftd skips empty exchanges).
     """
-    exchanges = [{"text": u.text, "prompt_id": u.anchor, "event_ids": [u.anchor]} for u in units]
+    exchanges = [{"text": u.text, "prompt_id": u.anchor, "event_ids": [u.anchor]} for u in units if u.text.strip()]
     return [
         Chunk(text=text, anchors=tuple(dict.fromkeys(ids)))
         for text, _tokens, ids in _window_exchanges(exchanges, target, max, overlap)

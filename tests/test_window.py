@@ -34,3 +34,9 @@ def test_units_sharing_an_anchor_are_named_once() -> None:
 
 def test_empty() -> None:
     assert window([]) == []
+
+
+def test_blank_units_are_skipped() -> None:
+    """They have nothing to embed; a whitespace-only chunk was embedded and stored."""
+    assert window([Unit("u0", ""), Unit("u1", "   \n")]) == []
+    assert window([Unit("u0", " "), Unit("u1", "words"), Unit("u2", "")]) == [Chunk("words", ("u1",))]

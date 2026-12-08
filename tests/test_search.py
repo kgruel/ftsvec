@@ -72,6 +72,19 @@ def test_literal_delimiters_never_become_marks(ix: Index, text: str) -> None:
     assert [hit.text[a:b] for a, b in hit.marks] == ["beacon"]
 
 
+def test_snippets_fall_back_to_no_marks_when_every_sentinel_is_in_the_text(ix: Index) -> None:
+    """The BMP private use area plus the C0 controls in one unit: the next candidates are the
+    supplementary private use area; a unit holding those too gets its snippet without marks."""
+    bmp = "".join(map(chr, (*range(1, 9), *range(14, 32), *range(0xE000, 0xF900))))
+    put_text(ix, "d", [f"beacon {bmp}"])
+    (hit,), _rem = search(ix, "beacon")
+    assert [hit.text[a:b] for a, b in hit.marks] == ["beacon"]
+    every = bmp + "".join(map(chr, range(0xF0000, 0xFFFFE)))
+    put_text(ix, "d", [f"beacon {every}"])
+    (hit,), _rem = search(ix, "beacon")
+    assert hit.marks == () and hit.text.startswith("beacon ")
+
+
 def test_long_units_are_elided_with_dots(ix: Index) -> None:
     put_text(ix, "d", ["filler " * 100 + "beacon " + "filler " * 100])
     (hit,), _rem = search(ix, "beacon")

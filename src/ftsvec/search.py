@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
+from itertools import chain, islice
 
 import numpy as np
 
@@ -17,10 +18,11 @@ from ftsvec.types import EmbedderUnavailable, Fusion, Hit, Remainder, Via
 from ftsvec.vectors import layout, scope_ords, vector_top
 
 _SNIPPET_TOKENS = 64
-#: Sentinel candidates for snippet(): C0 controls, then the private use area. The
+#: Sentinel candidates for snippet(): C0 controls, then the private use areas. The
 #: first three that occur in none of the snippeted texts are used, so a literal
-#: ">>>" in a transcript can never be mistaken for a mark.
-_SENTINELS = [chr(c) for c in (*range(1, 9), *range(14, 32), *range(0xE000, 0xF900))]
+#: ">>>" in a transcript can never be mistaken for a mark. Texts holding every
+#: candidate get snippets without marks (a one-character mark never equals "").
+_SENTINELS = (range(1, 9), range(14, 32), range(0xE000, 0xF900), range(0xF0000, 0xFFFFE))
 
 
 @dataclass(frozen=True)
@@ -125,7 +127,8 @@ def _snippets(conn, match: str | None, units: list[int]) -> dict[int, tuple[str,
         "SELECT text FROM searchidx_units WHERE id IN (SELECT value FROM json_each(?))", (ids,)
     ):
         used.update(text)
-    opener, closer, elided = [c for c in _SENTINELS if c not in used][:3]
+    free = list(islice((c for c in map(chr, chain.from_iterable(_SENTINELS)) if c not in used), 3))
+    opener, closer, elided = free if len(free) == 3 else ("", "", "...")  # every sentinel in use: no marks
     rows = conn.execute(
         "SELECT rowid, snippet(searchidx_fts, 0, ?, ?, ?, ?) FROM searchidx_fts"
         " WHERE searchidx_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))",
