@@ -18,6 +18,22 @@ What the sketch keeps from stream-archiver's rules:
 
 The space identity leaves out the endpoint's host: the same model served from a laptop
 or a homelab is one space, so moving the endpoint re-embeds nothing.
+
+**One keyword unit per item.** ``items_fts`` has one row per item with the four fields as
+columns, and a query's terms may match across them ("pg harbour" finds pg's story about
+a harbour). So each item is one unit holding the four fields; the chunks window only the
+prose (title and body paragraphs) under the same anchor, and author and keywords are not
+embedded. The price is the field: a hit cannot say which column matched, and a quoted
+phrase can run from one field into the next, where ``items_fts`` keeps it in one column.
+
+**What search_archive's other parameters become.** Every filter that picks items is a
+``scope`` built from the host's catalog SQL, as ``platform`` and ``item_type`` are here:
+``min_date``/``max_date``, ``relation``, ``tags`` and ``exclude_platforms`` are more
+``WHERE`` clauses on the same query. ``mode="phrase"`` is a quoted query. What ranks or
+pages the catalog itself stays with ``items_fts``: ``mode="raw"`` (FTS5 syntax and
+column prefixes, which this library searches for literally), ``sort`` by date,
+``cursor``, ``total`` and ``detail``. A host that keeps those keeps ``items_fts`` beside
+this index: two FTS5 tables over the same text.
 """
 
 from __future__ import annotations
@@ -79,22 +95,12 @@ def doc_id(platform: str, item_type: str, item_id: str) -> str:
     return f"{platform}/{item_type}/{item_id}"
 
 
-def units_of(item: Item) -> list[ftsvec.Unit]:
-    """Every indexed field is searchable by keyword; author and keywords are not embedded."""
-    units = [ftsvec.Unit("title", item.title)] if item.title else []
-    paragraphs = [p.strip() for p in item.body.split("\n\n") if p.strip()]
-    units += [ftsvec.Unit(f"body/{i}", p) for i, p in enumerate(paragraphs)]
-    if item.author:
-        units.append(ftsvec.Unit("author", item.author))
-    if item.keywords:
-        units.append(ftsvec.Unit("keywords", item.keywords))
-    return units
-
-
 def put_item(ix: ftsvec.Index, item: Item) -> None:
-    units = units_of(item)
-    prose = [u for u in units if u.anchor == "title" or u.anchor.startswith("body/")]
-    ix.put(doc_id(item.platform, item.item_type, item.item_id), units, ftsvec.window(prose))
+    """One keyword unit holding every indexed field (as items_fts has one row); prose chunks."""
+    fields = "\n".join(f for f in (item.title, item.body, item.author, item.keywords) if f)
+    paragraphs = [p.strip() for p in item.body.split("\n\n") if p.strip()]
+    prose = [ftsvec.Unit("item", t) for t in ([item.title] if item.title else []) + paragraphs]
+    ix.put(doc_id(item.platform, item.item_type, item.item_id), [ftsvec.Unit("item", fields)], ftsvec.window(prose))
 
 
 def purge_platform(conn: sqlite3.Connection, platform: str) -> int:
@@ -125,11 +131,18 @@ def store(root: Path, embedder: HttpEmbedder) -> ftsvec.VectorStore:
 
 
 def embed_pending(conn: sqlite3.Connection, vectors: ftsvec.VectorStore) -> ftsvec.Coverage | str:
-    """End of ``./stream ingest``: embed what is new. An outage leaves the rest for the next run."""
+    """End of ``./stream ingest``: embed what is new. An outage leaves the rest for the next run.
+
+    Commits the catalog before compacting: compaction drops the vectors of texts the
+    index no longer holds, and a catalog transaction rolled back after it would bring
+    those texts back without their (paid-for) vectors.
+    """
     try:
         coverage = ftsvec.Index(conn).embed_missing(vectors)
     except ftsvec.EmbedderUnavailable as exc:
+        conn.commit()  # keep the rows mapped before the outage
         return f"embedding paused: {exc}"
+    conn.commit()
     vectors.compact(ftsvec.Index(conn))  # drop vectors of edited or purged items
     return coverage
 
@@ -140,13 +153,18 @@ def search_archive(
     query: str,
     *,
     platform: str | None = None,
+    item_type: str | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
     """The MCP tool's reply: hits plus a plain statement of what the list could not cover."""
     scope = None
-    if platform is not None:
-        keys = conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,))
-        scope = {doc_id(platform, t, i) for t, i in keys}
+    if platform is not None or item_type is not None:
+        keys = conn.execute(
+            "SELECT platform, item_type, item_id FROM catalog_keys"
+            " WHERE (?1 IS NULL OR platform = ?1) AND (?2 IS NULL OR item_type = ?2)",
+            (platform, item_type),
+        )
+        scope = {doc_id(p, t, i) for p, t, i in keys}
     hits, rem = ftsvec.search(ftsvec.Index(conn), query, n=limit, scope=scope, store=vectors, fusion="rrf")
     note = None
     if rem.engine == "keyword" and rem.reason != "no-store":
@@ -157,7 +175,6 @@ def search_archive(
         "results": [
             {
                 "id": h.doc,
-                "field": h.anchor.split("/")[0],
                 "snippet": h.text,
                 "highlights": [h.text[a:b] for a, b in h.marks],
                 "matched_by": sorted(h.via),
@@ -206,6 +223,7 @@ def main() -> None:
         conn.commit()
         print(json.dumps(search_archive(conn, vectors, "harbour lanterns"), indent=2))
         print(json.dumps(search_archive(conn, vectors, "lanterns", platform="hn"), indent=2))
+        print(json.dumps(search_archive(conn, vectors, "ana harbour", item_type="post"), indent=2))
         conn.close()
 
 

@@ -32,6 +32,9 @@
 - A hit's `anchor` is always one of its `anchors`. A narrow hit paired the doc's
   best keyword unit with the chunk MMR chose, which in a long doc could be another
   turn; it now takes the best matching unit that chunk covers, or the chunk.
+- The stream-archiver example indexes one keyword unit per item, so a query's
+  terms match across fields as in `items_fts`; it scopes by `item_type`, maps
+  the tool's other parameters, and commits before it compacts.
 
 ## [0.1.0] - unreleased
 

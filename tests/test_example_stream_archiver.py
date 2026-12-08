@@ -102,11 +102,46 @@ def test_search_every_field_and_scope_by_platform(setup) -> None:
     assert {r["id"] for r in reply["results"]} >= {"hackernews/comment/2", "reddit/post/9"}
     assert sa.search_archive(conn, vectors, "keeper")["results"][0]["id"] == "reddit/post/9"
     by_author = sa.search_archive(conn, None, "keeper")["results"][0]
-    assert (by_author["id"], by_author["field"], by_author["matched_by"]) == ("reddit/post/9", "author", ["keyword"])
-    assert sa.search_archive(conn, None, "maritime")["results"][0]["field"] == "keywords"
+    assert (by_author["id"], by_author["matched_by"]) == ("reddit/post/9", ["keyword"])
+    assert sa.search_archive(conn, None, "maritime")["results"][0]["id"] == "reddit/post/9"
     scoped = sa.search_archive(conn, vectors, "beacon", platform="reddit")
     assert {r["id"] for r in scoped["results"]} <= {"reddit/post/9", "reddit/post/10"}
-    assert scoped["results"][0]["highlights"] == ["Beacon"] and scoped["note"] is None
+    assert scoped["results"][0]["highlights"] == ["Beacon", "beacon"] and scoped["note"] is None
+
+
+def test_terms_match_across_fields_as_in_items_fts(setup) -> None:
+    """items_fts is one row per item, so "pg harbour" (author and title) is an AND match there."""
+    path, _transport, vectors = setup
+    conn = _reader(path)
+    assert ftsvec.matches(ftsvec.Index(conn), "pg harbour") == {"hackernews/story/1"}
+    for store in (None, vectors):
+        reply = sa.search_archive(conn, store, "pg harbour")
+        top = reply["results"][0]
+        assert top["id"] == "hackernews/story/1" and {h.lower() for h in top["highlights"]} == {"pg", "harbour"}
+
+
+def test_scope_by_item_type(setup) -> None:
+    path, _transport, vectors = setup
+    conn = _reader(path)
+    reply = sa.search_archive(conn, vectors, "beacon", item_type="comment")
+    assert [r["id"] for r in reply["results"]] == ["hackernews/comment/2"]
+    assert sa.search_archive(conn, vectors, "beacon", platform="reddit", item_type="comment")["results"] == []
+
+
+def test_embed_pending_commits_before_it_compacts(setup) -> None:
+    """The host's transaction fails after embed_pending: the edit it embedded must stay, or the
+    old text comes back with its vector compacted away (and is paid for again)."""
+    path, transport, vectors = setup
+    writer = sqlite3.connect(path)
+    edited = sa.Item("reddit", "post", "9", "Beacon rebuilt", "Entirely new words.", "keeper", "")
+    sa.index_items(writer, "reddit", [edited], dirty=[("post", "9")])
+    cov = sa.embed_pending(writer, vectors)
+    assert isinstance(cov, ftsvec.Coverage) and cov.embedded == 1
+    writer.rollback()
+    assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
+    calls = transport.calls
+    again = sa.embed_pending(writer, vectors)  # remaps to the compacted epoch, embeds nothing
+    assert isinstance(again, ftsvec.Coverage) and (again.vectored, again.embedded, transport.calls) == (4, 0, calls)
 
 
 def test_outage_degrades_without_retrying(setup) -> None:
