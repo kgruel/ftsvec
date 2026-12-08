@@ -11,6 +11,8 @@
 - `ensure_schema` and `drop` land whole; a rollback after `ensure_schema` no
   longer leaves tables without meta.
 - `embed_missing` bumps `generation` when it maps docs to vectors.
+- A crash before a store's first commit no longer leaves a vectors file whose
+  header every later snapshot refuses.
 
 ## [0.1.0] - unreleased
 

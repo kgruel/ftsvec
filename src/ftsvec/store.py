@@ -252,9 +252,14 @@ class VectorStore:
             conn.close()
 
     def _append(self, epoch: int, dim: int, rows: int, block: np.ndarray) -> None:
-        """Under the write lock: drop any uncommitted tail, append ``block``, fsync."""
+        """Under the write lock: drop any uncommitted tail, append ``block``, fsync.
+
+        With no committed rows the file's header is uncommitted too: a crash can leave
+        it empty or cut short, and a rolled-back add can leave another dimension's.
+        It is written afresh then, never trusted.
+        """
         path = self._path(epoch)
-        if not path.exists():
+        if rows == 0:
             with open(path, "wb") as fh:
                 fh.write(header(dim, epoch))
             _fsync_dir(self.dir)

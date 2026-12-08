@@ -12,7 +12,7 @@ import pytest
 
 from ftsvec import Chunk, Index, Unit, VectorStore, search
 from ftsvec.keys import chunk_key, space_id
-from ftsvec.store import HEADER, MAGIC
+from ftsvec.store import HEADER, MAGIC, header
 
 from .conftest import DIM, StubEmbedder, put_text
 
@@ -82,6 +82,29 @@ def test_uncommitted_tail_is_dropped_only_under_the_write_lock(store: VectorStor
     snap = store.snapshot()
     assert snap is not None
     np.testing.assert_allclose(snap.matrix[2], new[0] / np.linalg.norm(new[0]), rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "left",
+    [b"", MAGIC[:5], header(DIM * 2, 0), header(DIM * 2, 0) + b"\x01" * (DIM * 8)],
+    ids=["empty", "cut-header", "other-dim", "other-dim-with-rows"],
+)
+def test_a_crash_before_the_first_commit_leaves_a_usable_store(store: VectorStore, left: bytes) -> None:
+    """A writer died after creating vectors.0.f32 and before committing its first rows (meta
+    still says 0 rows, dim 0). The next add must not trust the header it finds: it once
+    appended after it, committed, and every snapshot then raised."""
+    store.add(["seed"], _vectors(1))
+    conn = sqlite3.connect(store.dir / "space.sqlite")
+    conn.execute("DELETE FROM vec")
+    conn.execute("UPDATE meta SET value = '0' WHERE key IN ('rows', 'dim')")
+    conn.commit()
+    conn.close()
+    (store.dir / "vectors.0.f32").write_bytes(left)
+    raw = _vectors(2, 3)
+    assert store.add(["a", "b"], raw) == 2
+    snap = store.snapshot()
+    assert snap is not None and snap.matrix.shape == (2, DIM)
+    np.testing.assert_allclose(snap.matrix[1], raw[1] / np.linalg.norm(raw[1]), rtol=1e-6)
 
 
 def test_header_and_labels_are_neutral(store: VectorStore) -> None:
