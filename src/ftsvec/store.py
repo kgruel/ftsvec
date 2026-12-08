@@ -160,6 +160,9 @@ class VectorStore:
         return composed
 
     def holders(self) -> set[str]:
+        """The indexes registered with this space (their ``Index.holder``), which
+        ``compact`` requires. Never writes; compare with live indexes to find any to
+        ``forget``."""
         conn = self._read()
         if conn is None:
             return set()
@@ -198,7 +201,14 @@ class VectorStore:
             conn.close()
 
     def forget(self, holder: str) -> None:
-        """Stop requiring ``holder`` (an index that no longer exists) at ``compact``."""
+        """Stop requiring ``holder`` (an index that no longer exists) at ``compact``.
+
+        ``embed_missing`` registers its index before it pays for a vector, and that
+        registration commits at once, whatever becomes of the caller's transaction.
+        So an index that is dropped, or whose creation is rolled back, stays
+        registered and ``compact`` refuses until it is forgotten: refusing is the safe
+        side, since compacting without a live holder would drop its vectors.
+        """
         conn = self._write()
         try:
             conn.execute("DELETE FROM holders WHERE id = ?", (holder,))
@@ -280,15 +290,23 @@ class VectorStore:
         Every index registered with this space must be passed, so vectors shared by
         a sibling index are never dropped. Kept rows move; the move is recorded so an
         index still on the old epoch (a read-only one included) keeps finding them.
+
+        The holders and the indexes' text keys are read under the store's write lock,
+        so no holder registers and no vector lands between the reads and the drop. An
+        index's keys are what its connection has committed (or holds in its own open
+        transaction): compact when no other writer is mid-transaction on an index, or
+        a text it is putting may lose its vector and be embedded again.
         """
-        missing = self.holders() - {ix.holder for ix in indexes if ix.holder}
-        if missing:
-            raise ValueError(
-                f"compact needs every index holding this space; missing {sorted(missing)} (or forget() them)"
-            )
-        keep: set[bytes] = set().union(*(ix.hashes() for ix in indexes))
         conn = self._write()
         try:
+            held = {row[0] for row in conn.execute("SELECT id FROM holders")}
+            missing = held - {ix.holder for ix in indexes if ix.holder}
+            if missing:
+                raise ValueError(
+                    f"compact needs every index holding this space; missing {sorted(missing)}. Pass them,"
+                    " or forget() any that no longer exist (a dropped index, or one whose creation rolled back)"
+                )
+            keep: set[bytes] = set().union(*(ix.hashes() for ix in indexes))
             meta = self._meta(conn)
             dim, rows, epoch = int(meta["dim"]), int(meta["rows"]), int(meta["epoch"])
             entries = conn.execute("SELECT sha, row FROM vec ORDER BY row").fetchall()

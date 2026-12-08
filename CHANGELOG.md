@@ -16,6 +16,9 @@
 - `VectorStore.add` refuses a row whose float32 length overflows (it was stored
   as zeros), and `search` raises `ValueError` for a query vector that is not
   finite or whose length overflows.
+- `VectorStore.compact` reads the holders and the indexes' text keys under the
+  store's write lock, so a holder registering or a vector landing mid-compaction
+  is no longer dropped. `forget` documents when a holder outlives its index.
 
 ## [0.1.0] - unreleased
 

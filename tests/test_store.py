@@ -180,6 +180,50 @@ def test_compact_needs_every_holder(tmp_path: Path, embedder: StubEmbedder) -> N
     assert search(two, "meadow", store=store)[1].unvectored == 0
 
 
+class _Racing:
+    """An index whose text keys are read while another process tries to write the store."""
+
+    def __init__(self, ix: Index, race) -> None:
+        self.ix, self.race = ix, race
+        self.holder = ix.holder
+
+    def hashes(self) -> set[bytes]:
+        keep = self.ix.hashes()
+        self.race()
+        return keep
+
+
+def test_compact_reads_holders_and_keys_under_the_write_lock(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """Another process registering an index and paying for its vectors once compact has read
+    the holders and keys: compact must not then drop those vectors. It holds the write lock
+    while it reads, so the other process waits until the compaction is done."""
+    one, two, store = _two_indexes(tmp_path, embedder)
+    store.forget(two.holder or "")
+    late = Index.ensure_schema(sqlite3.connect(tmp_path / "late.db"))
+    put_text(late, "e", ["only in one, harbour"])  # b's text: compact(one) alone would keep it anyway
+    put_text(late, "f", ["paid for just now"])
+    late.conn.commit()
+    tried: list[str] = []
+
+    def race() -> None:
+        other = sqlite3.connect(store.dir / "space.sqlite", timeout=0.05, isolation_level=None)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            other.execute("INSERT INTO holders (id) VALUES (?)", (late.holder,))
+            other.execute("COMMIT")
+            late.embed_missing(store)  # stands in for the rest of that process's embed_missing
+            tried.append("registered")
+        except sqlite3.OperationalError as e:
+            tried.append(str(e))
+        finally:
+            other.close()
+
+    store.compact(_Racing(one, race), _Racing(two, lambda: None))  # type: ignore[arg-type]
+    assert tried == ["database is locked"]
+    assert late.embed_missing(store).embedded == 1  # it registers and pays after the compaction
+    assert store.holders() == {one.holder, late.holder}
+
+
 def test_doc_that_lost_some_rows_is_unvectored(tmp_path: Path, embedder: StubEmbedder) -> None:
     """d shares one text with index one and has one of its own. Once two is forgotten, compaction
     keeps the shared row and drops the other: d is half mapped, and a doc is vectored whole or not
