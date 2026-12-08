@@ -4,7 +4,8 @@ One directory per vector space under the caller's root, named by ``space_id``:
 
 - ``space.sqlite``: ``meta`` (identity, dim, rows, epoch, format),
   ``vec(sha -> row)``, ``holders`` (indexes that map into this space) and
-  ``fwd(epoch -> row map)`` (where each compaction moved every row).
+  ``fwd(epoch -> row map)`` (where a compaction moved every row; kept while an
+  index still holds rows of that epoch or older).
 - ``vectors.<epoch>.f32``: a 48-byte header (magic ``VECST01\\0``, format, dim,
   epoch) followed by unit-norm little-endian float32 rows.
 
@@ -309,6 +310,10 @@ class VectorStore:
             keep: set[bytes] = set().union(*(ix.hashes() for ix in indexes))
             meta = self._meta(conn)
             dim, rows, epoch = int(meta["dim"]), int(meta["rows"]), int(meta["epoch"])
+            # A move map is needed while some index still holds rows of its epoch or older;
+            # embed_missing remaps an index to the current epoch, so the maps stay few.
+            oldest = min((e for ix in indexes if (e := _oldest_epoch(ix, self.space)) is not None), default=epoch)
+            conn.execute("DELETE FROM fwd WHERE epoch < ?", (min(oldest, epoch),))
             entries = conn.execute("SELECT sha, row FROM vec ORDER BY row").fetchall()
             kept = [(sha, row) for sha, row in entries if sha in keep]
             if len(kept) == rows:
@@ -342,6 +347,13 @@ class VectorStore:
             return rows - len(kept)
         finally:
             conn.close()
+
+
+def _oldest_epoch(index: Index, space: str) -> int | None:
+    """The oldest store epoch ``index`` holds rows of in ``space``; None when it holds none."""
+    if not index.present:
+        return None
+    return index.conn.execute("SELECT MIN(epoch) FROM searchidx_vrows WHERE space = ?", (space,)).fetchone()[0]
 
 
 def _fsync_dir(path: Path) -> None:

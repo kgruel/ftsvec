@@ -185,7 +185,7 @@ class _Racing:
 
     def __init__(self, ix: Index, race) -> None:
         self.ix, self.race = ix, race
-        self.holder = ix.holder
+        self.holder, self.present, self.conn = ix.holder, ix.present, ix.conn
 
     def hashes(self) -> set[bytes]:
         keep = self.ix.hashes()
@@ -263,6 +263,36 @@ def test_compaction_never_blinds_a_read_only_index(tmp_path: Path, embedder: Stu
     after = search(reader, "lantern meadow", store=store, fusion="rrf")
     assert after == before
     assert after[1].engine == "hybrid" and after[1].reason is None
+
+
+def test_move_maps_are_kept_only_while_an_index_needs_them(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """Each compaction records where every row moved (4 bytes a row). A map is needed while some
+    index holds rows of its epoch; once embed_missing has remapped every index, older maps go,
+    so they do not pile up one per compaction."""
+    one, two, store = _two_indexes(tmp_path, embedder)
+
+    def maps() -> list[int]:
+        with sqlite3.connect(store.dir / "space.sqlite") as c:
+            return [r[0] for r in c.execute("SELECT epoch FROM fwd ORDER BY epoch")]
+
+    reader = Index(sqlite3.connect(f"file:{tmp_path / 'two.db'}?mode=ro", uri=True))
+    before = search(reader, "lantern meadow", store=store, fusion="rrf")
+    for i in range(3):  # two stays on epoch 0 throughout: every map back to 0 is kept
+        put_text(one, "b", [f"rewrite {i}, harbour"])
+        one.embed_missing(store)
+        one.conn.commit()
+        assert store.compact(one, two) == 1
+    assert maps() == [0, 1, 2]
+    assert search(reader, "lantern meadow", store=store, fusion="rrf") == before
+    for ix in (one, two):
+        assert ix.embed_missing(store).embedded == 0  # remaps both to epoch 3, embedding nothing
+        ix.conn.commit()
+    put_text(one, "b", ["rewrite 3, harbour"])
+    one.embed_missing(store)
+    one.conn.commit()
+    assert store.compact(one, two) == 1
+    assert maps() == [3]
+    assert search(reader, "lantern meadow", store=store, fusion="rrf") == before
 
 
 def test_compaction_erases_dropped_vectors(tmp_path: Path, embedder: StubEmbedder) -> None:

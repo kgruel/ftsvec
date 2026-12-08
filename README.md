@@ -116,7 +116,10 @@ directory per vector space under the caller's root.
   - `meta`: identity, dimension, committed row count, epoch and format (`1`);
   - `vec`: text key to row;
   - `holders`: the indexes that map into this space;
-  - `fwd`: for each compaction, where every row moved.
+  - `fwd`: for each compaction, where every row moved, as little-endian int32
+    (-1 for a dropped row). A map is kept while some index still holds rows of
+    its epoch or older; `embed_missing` moves an index to the current epoch, and
+    the next `compact` drops the maps nobody needs.
 - `vectors.<epoch>.f32` starts with a 48-byte header: the magic `VECST01\0`, the
   format and the dimension as uint32, the epoch as uint64, then padding. The rows
   follow, as unit-norm little-endian float32.

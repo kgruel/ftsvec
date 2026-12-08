@@ -41,6 +41,8 @@
 - A search whose scope holds no doc no longer embeds the query.
 - Snippets fall back to no marks when a unit holds every sentinel candidate
   (it raised), and `window()` skips blank units (it made a whitespace chunk).
+- `VectorStore.compact` drops the move maps no index needs any more; it kept one
+  per compaction for ever (4 bytes a row each).
 
 ## [0.1.0] - unreleased
 
