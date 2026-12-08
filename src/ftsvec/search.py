@@ -247,6 +247,11 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
     continues from where it stopped, so deepening only appends to what the ``3n``
     pool chose. With no keyword doc in scope the vector search runs over the whole
     scope (siftd's ``api/search.py:1696`` fallback).
+
+    A hit's score is its MMR score at selection, capped at the score of the hit
+    before it. Within one pool MMR scores never rise, so the cap changes nothing
+    there; a deeper pool can hold a more diverse candidate whose MMR score beats the
+    shallower pool's last pick, and the cap keeps the list's scores falling.
     """
     found, match, or_fallback = _keyword_docs(conn, q, among, max(RECALL, n))
     by_doc = {d.doc: d for d in found}
@@ -262,13 +267,15 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
             break
         depth *= 4
     picks = []
+    ceiling = float("inf")
     for i, score in chosen:
         doc = int(lay.doc[positions[i]])
         kw = by_doc.get(doc)
+        ceiling = min(ceiling, score)
         picks.append(
             _Pick(
                 doc,
-                score,
+                ceiling,
                 _via(True, kw is not None),
                 chunk=int(lay.ord[positions[i]]),
                 unit=kw.unit if kw else None,

@@ -68,7 +68,8 @@ class Coverage:
 class Hit:
     """One document in a result list.
 
-    ``score`` orders this one list and means nothing across lists. ``anchor`` is the
+    ``score`` orders this one list (it never rises along it) and means nothing across
+    lists. ``anchor`` is the
     best keyword unit's anchor when the doc was found by keyword, else the chunk's
     first anchor. ``text``/``marks`` come from that same keyword unit (a snippet;
     ``marks`` are ``(start, end)`` character offsets into ``text``); a hit with no

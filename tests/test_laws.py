@@ -236,6 +236,34 @@ def test_rrf_pool_deepens_past_crowding_docs(tmp_path: Path) -> None:
     assert sum(h.doc.startswith("short") for h in hits) == 7
 
 
+# --- Scores order every list ---------------------------------------------------------
+
+
+def _falls(hits: list) -> bool:
+    return all(a.score >= b.score for a, b in zip(hits, hits[1:]))
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_scores_never_rise_along_a_list(tmp_path: Path, seed: int) -> None:
+    """Hit.score orders its one list: keyword-only, narrow and rrf alike (a host sorts or
+    thresholds on it)."""
+    ix, store, _embedder, _texts = _hybrid(tmp_path, seed)
+    for q in _queries(seed):
+        for n in (1, 5, 30):
+            assert _falls(search(ix, q, n=n)[0]), (q, n)
+            for fusion in FUSIONS:
+                assert _falls(search(ix, q, n=n, store=store, fusion=fusion)[0]), (q, n, fusion)
+
+
+def test_scores_never_rise_on_crowded_pools(tmp_path: Path) -> None:
+    """The same law where both fusions deepen their pools."""
+    for i, (long_docs, short_have_term) in enumerate(((3, True), (8, False))):
+        ix, store, _embedder = _crowded(tmp_path / str(i), long_docs, short_have_term)
+        for fusion in FUSIONS:
+            for n in (5, 15):
+                assert _falls(search(ix, "beacon", n=n, store=store, fusion=fusion)[0]), (fusion, n)
+
+
 # --- Degradation ---------------------------------------------------------------------
 
 

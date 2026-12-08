@@ -187,10 +187,8 @@ def test_narrow_appends_unvectored_recalled_docs(tmp_path: Path) -> None:
     assert [h.score for h in hits][1:] == [-2.0, -3.0] and hits[1].via == {"keyword"}
 
 
-def test_narrow_deepening_only_appends(tmp_path: Path) -> None:
-    """When the 3n pool holds fewer than n docs, the deeper pool continues MMR where the 3n pool
-    stopped. Restarting MMR over the deeper pool would put d (diverse, from the deeper pool) before
-    b, reordering what siftd's 3n pool returns; the parity lane depends on siftd's list staying a prefix."""
+def _crowded_pool(tmp_path: Path) -> tuple[Index, VectorStore]:
+    """Doc a's eight chunks and b's one fill narrow's 9-chunk pool for n=3; d (diverse) is deeper."""
     ix, store, embedder = _setup(tmp_path)
     e = np.eye(DIM, dtype=np.float32)
     embedder.overrides["beacon"] = e[0]
@@ -202,8 +200,27 @@ def test_narrow_deepening_only_appends(tmp_path: Path) -> None:
     for doc in ("b", "d"):
         ix.put(doc, [Unit(doc, f"beacon {doc}")], [Chunk(f"beacon {doc}", (doc,))])
     ix.embed_missing(store)
+    return ix, store
+
+
+def test_narrow_deepening_only_appends(tmp_path: Path) -> None:
+    """When the 3n pool holds fewer than n docs, the deeper pool continues MMR where the 3n pool
+    stopped. Restarting MMR over the deeper pool would put d (diverse, from the deeper pool) before
+    b, reordering what siftd's 3n pool returns; the parity lane depends on siftd's list staying a prefix."""
+    ix, store = _crowded_pool(tmp_path)
     # The 9-chunk pool is a's eight chunks and b's one: it answers [a, b] and runs out.
     assert [h.doc for h in search(ix, "beacon", n=3, store=store)[0]] == ["a", "b", "d"]
+
+
+def test_narrow_scores_never_rise_after_deepening(tmp_path: Path) -> None:
+    """d's MMR score from the deeper pool (0.45) beats b's from the shallow one (0.25): d is more
+    diverse. Hit.score orders the list, so d's score is capped at b's; the shallow pool's scores
+    stay MMR's own."""
+    ix, store = _crowded_pool(tmp_path)
+    hits, _rem = search(ix, "beacon", n=3, store=store)
+    scores = [h.score for h in hits]
+    assert scores == sorted(scores, reverse=True), scores
+    assert scores[2] == scores[1] < scores[0]
 
 
 def test_mmr_past_the_horizon_takes_only_new_docs() -> None:
