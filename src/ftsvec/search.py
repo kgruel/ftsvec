@@ -85,20 +85,20 @@ def _doc_recall(conn: sqlite3.Connection, match: str, among: np.ndarray | None, 
 
 
 def _keyword_docs(conn, q: str, among: np.ndarray | None, want: int) -> tuple[list[_KeywordDoc], str | None, bool]:
-    """AND first; OR when AND finds fewer than ``min(10, want)`` docs. Returns (docs, match used, or_fallback).
+    """AND first; OR when AND finds fewer than 10 docs in the whole index. Returns (docs, match used, or_fallback).
 
-    Which form runs is decided on the whole index, never on the scope, so narrowing a
-    scope can never turn an AND search into a broader OR one.
+    Which form runs is decided on the whole index, never on the scope or on how many
+    docs were asked for, so narrowing a scope can never turn an AND search into a
+    broader OR one, and a search's first hits do not change with ``n``.
     """
     every = grammar.parse_query(q)
     if every is None:
         return [], None, False
     docs = _doc_recall(conn, every, among, want)
     anyof = grammar.any_form(q)
-    enough = min(OR_BELOW, want)
-    if anyof is None or anyof == every or len(docs) >= enough:
+    if anyof is None or anyof == every or len(docs) >= OR_BELOW:
         return docs, every, False
-    if among is not None and len(_doc_recall(conn, every, None, enough)) >= enough:
+    if (among is not None or want < OR_BELOW) and len(_doc_recall(conn, every, None, OR_BELOW)) >= OR_BELOW:
         return docs, every, False
     return _doc_recall(conn, anyof, among, want), anyof, True
 

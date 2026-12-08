@@ -96,8 +96,8 @@ class Remainder:
     ``unvectored`` counts the docs in scope this search could reach only by keyword:
     those with no vectors in the store's space, or every doc in scope when ``engine``
     is ``"keyword"``. ``or_fallback`` says the keyword side matched any term rather
-    than all: AND found fewer than 10 docs in the whole index (fewer than ``n``
-    for a keyword-only search with ``n < 10``).
+    than all: AND found fewer than 10 docs in the whole index, whatever ``n`` and
+    the scope. RRF's keyword list is AND only, so it never sets this.
     """
 
     engine: Literal["hybrid", "keyword"]

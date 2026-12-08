@@ -70,7 +70,8 @@ a separator. Every term is emitted quoted, so FTS5 operators (`OR`, `NOT`,
 `parse_query` never raises, and FTS5 accepts everything it returns.
 
 Terms are ANDed. The search falls back to OR only when AND finds fewer than 10
-docs in the whole index; the scope never enters that decision.
+docs in the whole index; neither the scope nor `n` enters that decision. RRF's
+keyword list is AND only, as siftd's hybrid list is.
 
 ## On-disk formats
 

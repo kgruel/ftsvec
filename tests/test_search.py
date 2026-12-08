@@ -88,6 +88,34 @@ def test_or_fallback_marks_each_term(ix: Index) -> None:
     assert {h.doc: [h.text[a:b] for a, b in h.marks] for h in hits} == {"a": ["harbour"], "b": ["beacon"]}
 
 
+def test_or_fallback_depends_on_the_index_alone(tmp_path: Path) -> None:
+    """Five docs hold both terms, fifteen one of them. The fallback was decided against
+    min(10, n): n=5 stayed AND, n=10 went OR, narrow (recall 40) went OR, and narrow degraded to
+    keyword (n=5) went AND again. The rule is the README's: under 10 AND docs in the whole index."""
+    ix, store, embedder = _setup(tmp_path)
+    for i in range(5):
+        put_text(ix, f"both-{i}", [f"alpha beta {i}"])
+    for i in range(15):
+        put_text(ix, f"one-{i:02d}", [f"alpha only {i}"])
+    ix.embed_missing(store)
+    runs = {
+        "kw5": search(ix, "alpha beta", n=5),
+        "kw10": search(ix, "alpha beta", n=10),
+        "narrow5": search(ix, "alpha beta", n=5, store=store),
+    }
+    embedder.unavailable = True
+    runs["degraded5"] = search(ix, "alpha beta", n=5, store=store)
+    assert {name: rem.or_fallback for name, (_hits, rem) in runs.items()} == dict.fromkeys(runs, True)
+    assert (
+        [h.doc for h in runs["kw10"][0][:5]] == [h.doc for h in runs["kw5"][0]] == [h.doc for h in runs["degraded5"][0]]
+    )
+    for i in range(5, 10):
+        put_text(ix, f"both-{i}", [f"alpha beta {i}"])
+    for n in (1, 5, 10):
+        assert not search(ix, "alpha beta", n=n)[1].or_fallback
+        assert not search(ix, "alpha beta", n=n, scope={"both-0", "one-00"})[1].or_fallback
+
+
 # --- Fix 4: units sharing an anchor; the RRF bridge -------------------------------------
 
 

@@ -21,6 +21,9 @@
   is no longer dropped. `forget` documents when a holder outlives its index.
 - The README's "deepening only ever appends" is scoped to narrow; RRF's
   deepening may reorder the docs it held.
+- The OR fallback is decided on the whole index alone, as the README states:
+  it no longer depends on `n`, so a keyword search's first hits no longer change
+  with `n`, and a degraded narrow search matches the same form as a healthy one.
 
 ## [0.1.0] - unreleased
 
