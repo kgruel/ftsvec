@@ -35,6 +35,8 @@
 - The stream-archiver example indexes one keyword unit per item, so a query's
   terms match across fields as in `items_fts`; it scopes by `item_type`, maps
   the tool's other parameters, and commits before it compacts.
+- `embed_missing` refuses a negative `max_texts` (it embedded all texts but one).
+- A search whose scope holds no doc no longer embeds the query.
 
 ## [0.1.0] - unreleased
 

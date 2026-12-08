@@ -247,6 +247,8 @@ def _search(index, q, n, scope, store, fusion) -> tuple[list[Hit], Remainder]:
         lay = layout(index, store, snap) if snap is not None else None
         if lay is None or len(lay.doc) == 0:
             reason = "no-vectors"
+        elif in_scope == 0:  # the same empty list, without paying to embed a query nothing is ranked by
+            return [], Remainder("hybrid", None, 0, fusion == "narrow" and _keyword_docs(conn, q, among, n)[2])
         else:
             assert snap is not None
             try:

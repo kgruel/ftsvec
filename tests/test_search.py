@@ -303,6 +303,24 @@ def test_empty_scope_finds_nothing(tmp_path: Path) -> None:
         assert hits == [] and rem.unvectored == 0
 
 
+def test_empty_scope_embeds_nothing(tmp_path: Path) -> None:
+    """Nothing in scope is ranked by the query vector: it is not paid for, and an outage of the
+    embedder cannot make an empty answer report itself degraded."""
+    ix, store, embedder = _setup(tmp_path)
+    put_text(ix, "a", ["beacon"])
+    ix.embed_missing(store)
+    calls = embedder.calls
+    for fusion in FUSIONS:
+        assert search(ix, "beacon harbour", scope=set(), store=store, fusion=fusion) == (
+            [],
+            ftsvec.Remainder("hybrid", None, 0, fusion == "narrow"),  # no AND doc in the whole index: OR
+        )
+        assert search(ix, "beacon", scope={"not-a-doc"}, store=store, fusion=fusion)[0] == []
+    assert embedder.calls == calls
+    embedder.unavailable = True
+    assert search(ix, "beacon", scope=set(), store=store)[1].reason is None
+
+
 @pytest.mark.parametrize("bad", [np.nan, np.inf, 1e38], ids=["nan", "inf", "overflows"])
 def test_a_query_vector_that_cannot_be_normalized_raises(tmp_path: Path, bad: float) -> None:
     """It became all zeros (every score 0, reported as a healthy hybrid search) or all NaN (narrow
