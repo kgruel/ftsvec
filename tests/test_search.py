@@ -206,6 +206,25 @@ def test_narrow_deepening_only_appends(tmp_path: Path) -> None:
     assert [h.doc for h in search(ix, "beacon", n=3, store=store)[0]] == ["a", "b", "d"]
 
 
+def test_mmr_past_the_horizon_takes_only_new_docs() -> None:
+    """A pool crowded by one doc must not make MMR walk all of that doc's chunks (the frozen
+    corpus's n=100 searches took 15 s that way). siftd's rule holds for the first `want`
+    selections; after that only new docs are candidates."""
+    from ftsvec.rank import mmr
+
+    rng = np.random.default_rng(0)
+    crowd = np.eye(DIM, dtype=np.float32)[0] + 0.05 * rng.normal(size=(1990, DIM)).astype(np.float32)
+    others = rng.normal(size=(10, DIM)).astype(np.float32)
+    vectors = np.vstack([crowd, others])
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    scores = np.concatenate([np.full(1990, 0.9), np.full(10, 0.5)]).astype(np.float32)
+    docs = np.array(["a"] * 1990 + [f"o{i}" for i in range(10)])
+    picks, order = mmr(scores, vectors, docs, 5)
+    assert [docs[i] for i, _s in picks][0] == "a" and len(picks) == 5
+    assert len(order) <= 10
+    assert [i for i, _s in mmr(scores, vectors, docs, 5, replay=order)[0]] == [i for i, _s in picks]
+
+
 # --- Fix 9: ties break on (doc, chunk ord), never on insertion history ---------------------
 
 

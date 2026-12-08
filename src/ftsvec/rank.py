@@ -70,10 +70,12 @@ def mmr(
     """Greedy MMR over a candidate pool until ``want`` distinct docs are chosen.
 
     A candidate whose doc is already chosen carries penalty 1.0; any other carries
-    its largest cosine to anything chosen so far (never below 0). Duplicates are
-    still chosen in turn (they shape later penalties, as in siftd) but only a doc's
-    first pick is returned. Ties go to the earliest candidate. The arithmetic is
-    float32, as siftd's loop computes it.
+    its largest cosine to anything chosen so far (never below 0). For the first
+    ``want`` selections, siftd's whole horizon, such duplicates are still chosen in
+    turn and shape later penalties, as siftd's loop does; only a doc's first pick is
+    returned. After that only candidates of new docs remain, so the loop runs at most
+    ``2 * want`` times however crowded the pool. Ties go to the earliest candidate.
+    The arithmetic is float32, as siftd's loop computes it.
 
     ``replay`` is a selection order to take first, as given: a deeper pool continues
     where a shallower one ran out, so deepening only ever appends. Returns
@@ -87,7 +89,11 @@ def mmr(
     taken = np.zeros(len(_uniq), dtype=bool)
     out: list[tuple[int, float]] = []
     order: list[int] = []
-    while len(out) < want and remaining.any():
+    while len(out) < want:
+        if len(order) >= want:  # past siftd's horizon: new docs only
+            remaining &= ~taken[doc_of]
+        if not remaining.any():
+            break
         effective = np.where(taken[doc_of], 1.0, penalty.astype(np.float64))
         score = relevance - ((1 - lam) * effective).astype(np.float32)
         score[~remaining] = -np.inf
@@ -97,7 +103,11 @@ def mmr(
             taken[doc_of[best]] = True
         remaining[best] = False
         order.append(best)
-        np.maximum(penalty, vectors @ vectors[best], out=penalty)
+        if len(order) < want:
+            np.maximum(penalty, vectors @ vectors[best], out=penalty)
+        else:  # the pool is mostly spent: update only what can still be chosen
+            alive = np.flatnonzero(remaining & ~taken[doc_of])
+            penalty[alive] = np.maximum(penalty[alive], vectors[alive] @ vectors[best])
     return out, order
 
 
