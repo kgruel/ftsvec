@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from ftsvec.keys import chunk_key
@@ -51,6 +52,27 @@ _DROP = (
 
 class SchemaMismatch(Exception):
     """The connection holds an index of another schema version: ``drop()`` it and rebuild."""
+
+
+@contextmanager
+def reading(conn: sqlite3.Connection) -> Iterator[None]:
+    """Hold one snapshot of ``conn`` for a read of several statements.
+
+    Outside a transaction every SELECT sees the latest commit, so a writer committing
+    between two statements of one search would tear it. This opens a read transaction
+    for the read and ends it afterwards (there is nothing to undo), or joins the
+    caller's transaction when one is open. The snapshot is pinned on entry, so a
+    store snapshot taken inside is never older than the row maps the index holds.
+    """
+    began = not conn.in_transaction
+    if began:
+        conn.execute("BEGIN")
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()  # SQLite takes the snapshot at a read
+        yield
+    finally:
+        if began and conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def _read_meta(conn: sqlite3.Connection) -> dict[str, str] | None:

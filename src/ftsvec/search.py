@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ftsvec import query as grammar
-from ftsvec.index import Index
+from ftsvec.index import Index, reading
 from ftsvec.rank import OR_BELOW, POOL, RECALL, mmr, rrf
 from ftsvec.store import VectorStore
 from ftsvec.types import EmbedderUnavailable, Fusion, Hit, Remainder, Via
@@ -205,6 +205,12 @@ def search(
         raise ValueError(f"unknown fusion {fusion!r}")
     if not index.present:
         return [], Remainder("keyword", "no-store" if store is None else "no-vectors", 0, False)
+    with reading(index.conn):
+        return _search(index, q, n, scope, store, fusion)
+
+
+def _search(index, q, n, scope, store, fusion) -> tuple[list[Hit], Remainder]:
+    """``search`` inside one index snapshot; the store snapshot is taken after it (see ``reading``)."""
     conn = index.conn
     among = scope_ords(conn, scope)
     in_scope = len(among) if among is not None else conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
@@ -348,15 +354,16 @@ def match_units(index: Index, doc: str, phrase: str) -> list[str]:
     if literal is None or not index.present:
         return []
     conn = index.conn
-    row = conn.execute("SELECT ord FROM searchidx_docs WHERE doc = ?", (doc,)).fetchone()
-    if row is None:
-        return []
-    lo, hi = conn.execute("SELECT MIN(id), MAX(id) FROM searchidx_units WHERE doc = ?", (row[0],)).fetchone()
-    if lo is None:
-        return []
-    anchors = conn.execute(
-        "SELECT u.anchor FROM searchidx_fts CROSS JOIN searchidx_units u ON u.id = searchidx_fts.rowid"
-        " WHERE searchidx_fts MATCH ? AND searchidx_fts.rowid BETWEEN ? AND ? AND u.doc = ? ORDER BY u.id",
-        (literal, lo, hi, row[0]),
-    )
-    return list(dict.fromkeys(r[0] for r in anchors))
+    with reading(conn):
+        row = conn.execute("SELECT ord FROM searchidx_docs WHERE doc = ?", (doc,)).fetchone()
+        if row is None:
+            return []
+        lo, hi = conn.execute("SELECT MIN(id), MAX(id) FROM searchidx_units WHERE doc = ?", (row[0],)).fetchone()
+        if lo is None:
+            return []
+        anchors = conn.execute(
+            "SELECT u.anchor FROM searchidx_fts CROSS JOIN searchidx_units u ON u.id = searchidx_fts.rowid"
+            " WHERE searchidx_fts MATCH ? AND searchidx_fts.rowid BETWEEN ? AND ? AND u.doc = ? ORDER BY u.id",
+            (literal, lo, hi, row[0]),
+        )
+        return list(dict.fromkeys(r[0] for r in anchors))

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
+from ftsvec.index import reading
 from ftsvec.rank import _top_k
 from ftsvec.types import Coverage
 
@@ -56,7 +57,11 @@ def scope_ords(conn, scope: Collection[str] | None) -> np.ndarray | None:
 
 
 def layout(index: Index, store: VectorStore, snap: Snapshot) -> Layout:
-    """Read the row map, mapping rows of older epochs forward through the store's compaction maps."""
+    """Read the row map, mapping rows of older epochs forward through the store's compaction maps.
+
+    Call it inside ``reading(index.conn)`` with ``snap`` taken after entering: the row
+    maps are then never of a newer epoch than ``snap``, which would read as lost.
+    """
     rows = index.conn.execute(
         "SELECT v.doc, v.epoch, v.rows FROM searchidx_docs d"
         " JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ? ORDER BY d.doc",
@@ -153,9 +158,17 @@ def doc_vectors(
     chunks. Docs with no vectors are absent. The block arithmetic follows siftd's
     ``storage/embeddings.py::conversation_vectors`` at 692be278.
     """
-    snap = store.snapshot() if index.present else None
-    if snap is None:
-        return DocVectors([], np.empty((0, 0), dtype=np.float32), np.empty(0, dtype=np.int64))
+    empty = DocVectors([], np.empty((0, 0), dtype=np.float32), np.empty(0, dtype=np.int64))
+    if not index.present:
+        return empty
+    with reading(index.conn):
+        snap = store.snapshot()
+        return empty if snap is None else _doc_vectors(index, store, snap, docs, kinds)
+
+
+def _doc_vectors(
+    index: Index, store: VectorStore, snap: Snapshot, docs: Collection[str] | None, kinds: Collection[str] | None
+) -> DocVectors:
     lay = layout(index, store, snap)
     among = scope_ords(index.conn, docs)
     picked = np.arange(len(lay.doc)) if among is None else np.flatnonzero(np.isin(lay.doc, among))
