@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `Index.coverage(store)`: a read-only probe of how many docs a search can reach
+  by vector, for status checks that must neither write nor embed.
+
 ### Fixed
 
 - Narrow scores never rise along a list, even after deepening.

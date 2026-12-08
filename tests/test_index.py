@@ -9,6 +9,7 @@ import pytest
 
 from ftsvec import (
     Chunk,
+    Coverage,
     EmbedderUnavailable,
     Index,
     SchemaMismatch,
@@ -168,6 +169,30 @@ def test_mode_ro_connection_searches_with_scope(tmp_path: Path) -> None:
     sqlite3.connect(blank).close()
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         Index.ensure_schema(sqlite3.connect(f"file:{blank}?mode=ro", uri=True))
+
+
+def test_coverage_is_a_read_only_probe(tmp_path: Path) -> None:
+    """siftd's embeddings_stale doctor check and `embed --status` read coverage on a mode=ro
+    connection: the probe must neither embed nor write, to the index or the store."""
+    path = _db(tmp_path)
+    writer = sqlite3.connect(path)
+    put_text(Index(writer), "d3", ["new, not yet embedded"])
+    Index(writer).put("no-chunks", [Unit("u", "keyword only")], [])
+    writer.commit()
+    embedder = StubEmbedder()
+    store = VectorStore(tmp_path / "v", embedder)
+    space = store.dir / "space.sqlite"
+    before = (space.read_bytes(), store.holders())
+    ix = Index(sqlite3.connect(f"file:{path}?mode=ro", uri=True))
+    assert ix.coverage(store) == Coverage(docs=4, vectored=2, embedded=0, reused=0)
+    assert ix.coverage(VectorStore(tmp_path / "other", StubEmbedder("other"))).vectored == 0
+    assert Index(sqlite3.connect(":memory:")).coverage(store) == Coverage(0, 0, 0, 0)
+    assert embedder.calls == 0 and (space.read_bytes(), store.holders()) == before
+    assert not (tmp_path / "other").exists()
+    assert search(ix, "embedded", n=5, store=store)[1].unvectored == 4 - 2
+    Index(writer).embed_missing(store)
+    writer.commit()
+    assert ix.coverage(store).vectored == 3
 
 
 def test_query_only_connection_supports_scope(tmp_path: Path) -> None:

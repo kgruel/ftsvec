@@ -215,6 +215,17 @@ class Index:
 
         return embed_missing(self, store, max_texts=max_texts)
 
+    def coverage(self, store: VectorStore) -> Coverage:
+        """How far ``store`` covers this index, read without writing or embedding.
+
+        ``docs`` counts the docs in the index and ``vectored`` those a search can
+        reach by vector (as ``Remainder.unvectored`` counts the rest); ``embedded`` and
+        ``reused`` are 0. Safe on a ``mode=ro`` connection: a status probe.
+        """
+        from ftsvec.vectors import coverage
+
+        return coverage(self, store)
+
 
 def drop(conn: sqlite3.Connection) -> None:
     """Remove the whole index, as one unit. A schema change is a drop and a rebuild."""

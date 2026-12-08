@@ -42,6 +42,7 @@ runs its demo, and `tests/test_example_stream_archiver.py` runs it end to end.
 | `Index.ensure_schema(conn)` | Creates the tables if absent. This is the only schema write. |
 | `Index.put(doc, units, chunks)`, `Index.delete(doc)` | Replace a whole doc, or delete it. Every statement is keyed on the doc. |
 | `Index.embed_missing(store, max_texts=None)` → `Coverage` | Gives every doc vectors in the store's space. Only texts the store lacks are embedded. |
+| `Index.coverage(store)` → `Coverage` | How many docs the index holds and how many a search can reach by vector. Never writes or embeds, so it suits a status probe on a `mode=ro` connection. |
 | `Index.hashes()`, `Index.generation` | The text keys the index refers to, and a counter bumped by every write that changes what a read returns: a changed put, a delete, an `embed_missing` that mapped docs (a cheap fingerprint). |
 | `drop(conn)` | Removes the whole index. A schema change is a drop and a rebuild. |
 | `VectorStore(root, embedder)` | The durable vector cache for one embedder identity. It has `add(texts, vectors)`, `compact(*indexes)` and `forget(holder)`. |

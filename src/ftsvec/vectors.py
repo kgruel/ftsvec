@@ -149,6 +149,16 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
     return Coverage(docs=docs, vectored=vectored, embedded=embedded, reused=len(reused))
 
 
+def coverage(index: Index, store: VectorStore) -> Coverage:
+    if not index.present:
+        return Coverage(docs=0, vectored=0, embedded=0, reused=0)
+    with reading(index.conn):
+        docs = index.conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
+        snap = store.snapshot()
+        vectored = 0 if snap is None else len(np.unique(layout(index, store, snap).doc))
+    return Coverage(docs=docs, vectored=vectored, embedded=0, reused=0)
+
+
 _MEAN_BLOCK = 1024
 
 
