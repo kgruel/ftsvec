@@ -243,19 +243,22 @@ def search(
 def _narrow(conn, q, n, among, snap, lay, vec, vectored):
     """Keyword recall bounds the vector search; MMR orders it; unvectored recalled docs follow.
 
-    The vector pool starts at ``3n`` chunks (siftd's) and deepens until it holds ``n``
-    docs or the bounded set runs out, so docs with many chunks cannot crowd the list short.
-    With no keyword doc in scope the vector search runs over the whole scope (siftd's
-    ``api/search.py:1696`` fallback).
+    The vector pool is ``3n`` chunks (siftd's). When MMR runs out of pool before it
+    has ``n`` docs (a few long docs can fill it), the pool deepens fourfold and MMR
+    continues from where it stopped, so deepening only appends to what the ``3n``
+    pool chose. With no keyword doc in scope the vector search runs over the whole
+    scope (siftd's ``api/search.py:1696`` fallback).
     """
     found, match, or_fallback = _keyword_docs(conn, q, among, max(RECALL, n))
     by_doc = {d.doc: d for d in found}
     narrowed = np.array(sorted(by_doc), dtype=np.int64) if found else among
     depth = 3 * n
+    order: list[int] = []
     while True:
+        # A deeper pool starts with the shallower one: the top-k is canonical.
         positions, scores = vector_top(snap, lay, vec, depth, narrowed)
         vectors = np.asarray(snap.matrix[lay.row[positions]], dtype=np.float32)
-        chosen = mmr(scores, vectors, lay.doc[positions], n)
+        chosen, order = mmr(scores, vectors, lay.doc[positions], n, replay=order)
         if len(chosen) >= n or len(positions) < depth:
             break
         depth *= 4

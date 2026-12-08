@@ -60,16 +60,24 @@ def _top_k(scores: np.ndarray, limit: int) -> np.ndarray:
 
 
 def mmr(
-    scores: np.ndarray, vectors: np.ndarray, docs: np.ndarray, want: int, lam: float = LAMBDA
-) -> list[tuple[int, float]]:
+    scores: np.ndarray,
+    vectors: np.ndarray,
+    docs: np.ndarray,
+    want: int,
+    lam: float = LAMBDA,
+    replay: Sequence[int] = (),
+) -> tuple[list[tuple[int, float]], list[int]]:
     """Greedy MMR over a candidate pool until ``want`` distinct docs are chosen.
 
     A candidate whose doc is already chosen carries penalty 1.0; any other carries
     its largest cosine to anything chosen so far (never below 0). Duplicates are
     still chosen in turn (they shape later penalties, as in siftd) but only a doc's
-    first pick is returned. Ties go to the earliest candidate. Returns
-    ``(candidate index, MMR score at selection)``; the scores never increase.
-    The arithmetic is float32, as siftd's loop computes it.
+    first pick is returned. Ties go to the earliest candidate. The arithmetic is
+    float32, as siftd's loop computes it.
+
+    ``replay`` is a selection order to take first, as given: a deeper pool continues
+    where a shallower one ran out, so deepening only ever appends. Returns
+    ``(candidate index, MMR score at selection)`` per doc, and the whole selection order.
     """
     m = len(scores)
     relevance = np.float32(lam) * scores.astype(np.float32)
@@ -78,17 +86,19 @@ def mmr(
     _uniq, doc_of = np.unique(docs, return_inverse=True)
     taken = np.zeros(len(_uniq), dtype=bool)
     out: list[tuple[int, float]] = []
+    order: list[int] = []
     while len(out) < want and remaining.any():
         effective = np.where(taken[doc_of], 1.0, penalty.astype(np.float64))
         score = relevance - ((1 - lam) * effective).astype(np.float32)
         score[~remaining] = -np.inf
-        best = int(np.argmax(score))
+        best = replay[len(order)] if len(order) < len(replay) else int(np.argmax(score))
         if not taken[doc_of[best]]:
             out.append((best, float(score[best])))
             taken[doc_of[best]] = True
         remaining[best] = False
+        order.append(best)
         np.maximum(penalty, vectors @ vectors[best], out=penalty)
-    return out
+    return out, order
 
 
 @dataclass

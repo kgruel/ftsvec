@@ -187,6 +187,25 @@ def test_narrow_appends_unvectored_recalled_docs(tmp_path: Path) -> None:
     assert [h.score for h in hits][1:] == [-2.0, -3.0] and hits[1].via == {"keyword"}
 
 
+def test_narrow_deepening_only_appends(tmp_path: Path) -> None:
+    """When the 3n pool holds fewer than n docs, the deeper pool continues MMR where the 3n pool
+    stopped. Restarting MMR over the deeper pool would put d (diverse, from the deeper pool) before
+    b, reordering what siftd's 3n pool returns; the parity lane depends on siftd's list staying a prefix."""
+    ix, store, embedder = _setup(tmp_path)
+    e = np.eye(DIM, dtype=np.float32)
+    embedder.overrides["beacon"] = e[0]
+    near = 0.8 * e[0] + 0.6 * e[1]
+    a = [Chunk(f"beacon a{i}", (f"a{i}",)) for i in range(8)]
+    embedder.overrides |= {c.text: near + 0.01 * e[i + 5] for i, c in enumerate(a)}
+    embedder.overrides |= {"beacon b": 0.79 * e[0] + 0.61 * e[1], "beacon d": 0.7 * e[0] - 0.714 * e[1]}
+    ix.put("a", [Unit(c.anchors[0], c.text) for c in a], a)
+    for doc in ("b", "d"):
+        ix.put(doc, [Unit(doc, f"beacon {doc}")], [Chunk(f"beacon {doc}", (doc,))])
+    ix.embed_missing(store)
+    # The 9-chunk pool is a's eight chunks and b's one: it answers [a, b] and runs out.
+    assert [h.doc for h in search(ix, "beacon", n=3, store=store)[0]] == ["a", "b", "d"]
+
+
 # --- Fix 9: ties break on (doc, chunk ord), never on insertion history ---------------------
 
 
