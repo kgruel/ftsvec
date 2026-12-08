@@ -152,15 +152,15 @@ Each of these is held by a test in `tests/`.
   `doc_vectors` never write, scope included. Store readers never write. Only a
   writer holding `BEGIN IMMEDIATE` drops a torn tail.
 - **A read is one snapshot, across both databases.** `search`, `doc_vectors`,
-  `coverage`, `matches` and `match_units` each pin one snapshot of the index (or
-  join the caller's transaction), and read the store after it in one
-  transaction. Readers in other processes may run while a writer puts, embeds
-  and compacts:
-  - A compaction landing between the two moves rows. The read finds every row it
-    moved, through the move map or, once that map is dropped, by text key, so it
-    never loses a vector the store still holds.
-  - A compaction that drops vectors the snapshot still refers to (those of a doc
-    deleted or changed since the snapshot was pinned) leaves the snapshot
+  `coverage`, `matches` and `match_units` each read one snapshot of the index
+  (inside the caller's transaction, the caller's). Those that use vectors read the
+  store after it, in one store transaction. Readers in other processes may run
+  while a writer puts, embeds and compacts:
+  - Rows that a compaction moved in between are found through its move map or,
+    once that map is dropped, by text key. A read never loses a vector the store
+    still holds.
+  - A compaction that dropped vectors the snapshot still refers to (those of a
+    doc deleted or changed since the snapshot was taken) leaves the snapshot
     unresolvable. The read starts again on fresh snapshots, and raises
     `RuntimeError` if compactions keep overtaking it.
   - A read inside the caller's transaction keeps the caller's snapshot and cannot
