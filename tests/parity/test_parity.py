@@ -30,12 +30,13 @@ anything else fails:
   equal fused scores on chunk ULIDs; the library on ``(doc, chunk ord)``. Shown by
   three checks: replaying siftd's own lists through the library's fusion code
   reproduces siftd's result; the library's lists equal siftd's except for order
-  within runs of equal score; and the library's result is its fusion of its lists.
+  within runs of equal score; and the library's fusion over siftd's lists gives the
+  library's result.
 - ``rounding``. The same three checks, where the lists agree only within 1e-6 per
   cosine: siftd scores against its sidecar file, the library against its
   deduplicated store, and multithreaded BLAS rounds a row by an ulp or two
-  depending on where it sits (none occur with ``OPENBLAS_NUM_THREADS=1``). Order may
-  then differ between cosines that close.
+  depending on where it sits (rarer with ``OPENBLAS_NUM_THREADS=1``, where a few remain
+  in the deeper narrow pools). Order may then differ between cosines that close.
 - ``content-addressed`` (design: a vector is keyed on its text). Seven chunks repeat
   an earlier chunk's text but were stored with a vector up to 4e-4 away (embedding
   batches are not bit-reproducible). The store keeps one vector per text, so those
@@ -43,16 +44,26 @@ anything else fails:
   the ``ties`` checks with those chunks set aside, and by their scores equalling the
   cosine to the kept vector.
 - ``extended`` (review fix 8). siftd's narrow returns n chunks, which can cover fewer
-  than n conversations; the library continues to n docs. siftd's list is a prefix.
-  RRF likewise: siftd's fusion of 300-deep lists can hold fewer than n
-  conversations; the library deepens both lists until it holds n. Its lists at
-  depth 300 are siftd's (by the ``ties`` checks); deeper ranks can add keyword or
-  vector terms to docs already listed, so scores may rise.
+  than n conversations; the library continues to n docs. RRF likewise: siftd's
+  fusion of 300-deep lists can hold fewer than n conversations; the library deepens
+  both lists until it holds n, and deeper ranks can add keyword or vector terms to
+  docs already listed, reordering them.
 - ``recall-scales`` (review fix 8). For n > 40 the library's narrow recall is n
   conversations, siftd's 40.
 - ``scoped-recall`` (design section 10, needs the owner's sign-off). siftd's narrow
   recall is global and then intersected with the scope; the library recalls within
   the scope.
+
+The last three are where the library departs from siftd by design, so siftd's own
+result cannot judge them. The siftd side computes the library's rule from siftd's
+tables and functions instead (``siftd_side.py``): narrow's recall under the
+library's rule, siftd's narrow engine over it, and ``search_similar`` over it as
+deep as the library deepens; RRF's lists at 1,200 and 4,800 deep. The library must
+match each, and its fusion over siftd's deeper pool or lists must give its whole
+list, tail included. No list, pool or score is taken from the library: each comes
+from siftd's tables and functions. One rule has no siftd counterpart: past siftd's
+horizon of n selections narrow's MMR takes new docs only (siftd stops there), so the
+tail is the library's ``mmr`` run on siftd's deep pool, a rule the default suite pins.
 
 The report (counts per class, examples, latencies) goes to ``PARITY_REPORT``
 (default ``ftsvec-parity-report.json`` in the system temp dir).
@@ -101,7 +112,7 @@ NARROW_TOL = 1e-6
 #: A float32 cosine is one GEMV row. siftd computes it over its sidecar file (dead rows
 #: included), the library over its deduplicated store: the same row lands at another
 #: offset, and multithreaded BLAS splits the two matrices differently, rounding a row
-#: by a unit or two in the last place (measured: up to 1.8e-7; none with
+#: by a unit or two in the last place (measured: up to 1.8e-7; rarer with
 #: OPENBLAS_NUM_THREADS=1). Within this tolerance two cosines are a tie whose order may differ.
 COSINE_TOL = 1e-6
 #: A plan step that reads a whole index table, FTS5's shadow tables included. (FTS5
@@ -120,12 +131,15 @@ class Lane:
     adopted: Adopted
     queries: list[dict]
     siftd: dict[tuple[int, str], dict]
+    frozen_before: list = field(default_factory=list)
     report: dict = field(default_factory=dict)
 
 
 def _queries(embed_db: Path, siftd_db: Path) -> list[dict]:
     """Deterministic queries: 200 at n=10, 40 at n=25, 10 with no keyword hit, 10 at n=100,
-    and 40 scoped to a workspace (siftd's own workspace filter builds the scope)."""
+    40 scoped to a workspace (siftd's own workspace filter builds the scope), and 40 whose
+    keywords come from another conversation than the query vector (so the two sides of a
+    search disagree, where every other query's best chunk matches both)."""
     rng = random.Random(SEED)
     econ = sqlite3.connect(f"file:{embed_db}?mode=ro", uri=True)
     chunks = econ.execute("SELECT id, conversation_id, text FROM chunks WHERE chunk_type = 'exchange' ORDER BY id")
@@ -175,6 +189,12 @@ def _queries(embed_db: Path, siftd_db: Path) -> list[dict]:
             cid, _conv, text = rng.choice(candidates)
             if add(cid, text, 10, 1 + i % 3, kind="scoped", workspace=ws):
                 break
+    made = 0
+    while made < 40:
+        cid, conv, _text = next(it)
+        _other, other_conv, other_text = next(it)
+        if other_conv != conv:
+            made += add(cid, other_text, 10, 1 + made % 3, kind="disagree")
     return out
 
 
@@ -183,16 +203,24 @@ def lane():
     if not SIFTD_PYTHON:
         pytest.skip("SIFTD_PYTHON names no Python with siftd installed (./dev parity builds one)")
     frozen = Path(FROZEN or "") / "data"
+    before = sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in frozen.iterdir())
     scratch = Path(tempfile.mkdtemp(prefix="ftsvec-parity-", dir=os.environ.get("PARITY_SCRATCH")))
     try:
         for name in ("embeddings.db", "embeddings.vectors.f32", "embeddings.vectors.rows"):
             shutil.copyfile(frozen / name, scratch / name)
+        # siftd's read-only opens of a WAL database create -wal/-shm files beside it; a link
+        # in scratch puts them here, never in FROZEN. (A copy where a link cannot reach.)
+        siftd_db = scratch / "siftd.db"
+        try:
+            os.link(frozen / "siftd.db", siftd_db)
+        except OSError:
+            shutil.copyfile(frozen / "siftd.db", siftd_db)
         t0 = time.perf_counter()
-        adopted = adopt(frozen / "siftd.db", scratch / "embeddings.db", scratch / "index.db", scratch / "vectors")
+        adopted = adopt(siftd_db, scratch / "embeddings.db", scratch / "index.db", scratch / "vectors")
         adopt_s = time.perf_counter() - t0
-        queries = _queries(scratch / "embeddings.db", frozen / "siftd.db")
-        siftd, siftd_s = _run_siftd(scratch, frozen / "siftd.db", queries)
-        lane = Lane(scratch, adopted, queries, siftd)
+        queries = _queries(scratch / "embeddings.db", siftd_db)
+        siftd, siftd_s = _run_siftd(scratch, siftd_db, queries)
+        lane = Lane(scratch, adopted, queries, siftd, frozen_before=before)
         lane.report["adoption"] = {
             "seconds": round(adopt_s, 2),
             "coverage": dataclasses.asdict(adopted.coverage),
@@ -329,54 +357,95 @@ class Judge:
             return "content-addressed", ""
         return ("ties" if not _tie_difference(a[:m], b[:m]) else "rounding") + "+content-addressed", ""
 
+    def _replay(self, rows: list, n: int) -> Ranked:
+        """The library's MMR (first n selections) over siftd's pool, in siftd's tie order
+        (highest chunk id first), with siftd's vectors."""
+        order = sorted(range(len(rows)), key=lambda i: rows[i][0], reverse=True)
+        return self._first_n_selections(
+            [rows[i][2] for i in order],
+            self._siftd_mmr_vectors([rows[i][0] for i in order]),
+            [rows[i][1] for i in order],
+            n,
+        )
+
+    def _continue(self, rows: list, n: int, qv: np.ndarray) -> Ranked:
+        """The library's narrow over a pool given as siftd's rows: its tie order (cosine, then
+        doc and chunk), its MMR continued on fourfold deeper prefixes, its score cap. A chunk
+        whose text repeats an earlier one's scores and diversifies by the kept vector."""
+        keyed = []
+        for c, conv, x in rows:
+            kept = self.a.reassigned.get(c)
+            score = float(qv @ _query_vector(self.a.vectors[kept])) if kept else x
+            keyed.append((-score, self.a.chunk_at[c], kept or c, conv))
+        keyed.sort()
+        scores = np.array([-k[0] for k in keyed], np.float32)
+        vectors = self._siftd_mmr_vectors([k[2] for k in keyed])
+        docs = np.array([k[3] for k in keyed])
+        depth, order = 3 * n, []
+        while True:
+            chosen, order = mmr(scores[:depth], vectors[:depth], docs[:depth], n, replay=order)
+            if len(chosen) >= n or len(scores[:depth]) < depth:
+                break
+            depth *= 4
+        out, ceiling = [], float("inf")
+        for i, x in chosen:
+            ceiling = min(ceiling, x)
+            out.append((str(docs[i]), ceiling))
+        return out
+
     def narrow(self, q: dict, s: Ranked, f: Ranked, inputs: dict) -> Verdict:
+        """Every step checks the library against siftd's own code or tables; past siftd's horizon,
+        against the library's MMR rule run on siftd's pool (see the module docstring)."""
         n = q["n"]
         pool = inputs["pool"]
         reasons: list[str] = []
-        # 1. siftd's pool through the library's MMR, in siftd's tie order (highest chunk id first)
-        order = sorted(range(len(pool)), key=lambda i: pool[i][0], reverse=True)
-        replayed = self._first_n_selections(
-            [pool[i][2] for i in order],
-            self._siftd_mmr_vectors([pool[i][0] for i in order]),
-            [pool[i][1] for i in order],
-            n,
-        )
-        if why := _tie_difference(replayed, s, NARROW_TOL):
+        qv = _query_vector(self.a.vectors[q["vector_of"]])
+        # 1. siftd's pool through the library's MMR, in siftd's tie order, reproduces siftd's result
+        if why := _tie_difference(self._replay(pool, n), s, NARROW_TOL):
             return Verdict("unexplained", f"the library's MMR over siftd's pool does not reproduce siftd: {why}")
-        # 2. the narrowed set
+        # 2. the library's recall is its rule (in scope, max(40, n) wide) computed on siftd's FTS table
         among = scope_ords(self.conn, inputs["scope"])
         found, _match, _or = _keyword_docs(self.conn, q["q"], among, max(RECALL, n))
-        ours = {self.names[d.doc] for d in found} or (set(inputs["scope"]) if inputs["scope"] else None)
+        ours = [self.names[d.doc] for d in found]
+        if (set(ours) ^ set(inputs["within"])) - set(inputs["tied_at_cut"]):
+            return Verdict("unexplained", "the library's recall is not its rule applied to siftd's FTS table")
+        mine = set(ours) or (set(inputs["scope"]) if inputs["scope"] is not None else None)
         theirs = None if inputs["narrowed"] is None else set(inputs["narrowed"])
-        qv = _query_vector(self.a.vectors[q["vector_of"]])
-        narrowed = scope_ords(self.conn, ours) if ours is not None else None
-        positions, scores = vector_top(self.snap, self.lay, qv, 3 * n, narrowed)
-        own = [((self.names[int(self.lay.doc[p])], int(self.lay.ord[p])), float(x)) for p, x in zip(positions, scores)]
-        if ours != theirs:
-            scope = set(inputs["scope"] or ())
-            scoped = set(inputs["recall"]) & scope
-            if n > RECALL and theirs is not None and len(set(inputs["recall"])) <= RECALL < len(ours or ()):
+        if mine != theirs:
+            if n > RECALL:
                 reasons.append("recall-scales")
-            elif inputs["scope"] is not None and theirs == (scoped or scope):
+            if inputs["scope"] is not None:
                 reasons.append("scoped-recall")
-            else:
-                return Verdict("unexplained", f"narrowed sets differ: {len(ours or ())} vs {len(theirs or ())}")
-        else:
-            # 3. the library's own pool equals siftd's but for order within equal cosines
-            kind, why = self._vector_difference(own, [(self.a.chunk_at[c], x) for c, _conv, x in pool], qv)
-            if kind == "unexplained":
-                return Verdict(kind, f"the vector pools differ: {why}")
-            reasons.extend(kind.split("+"))
-        # 4. the library's result is its MMR over its own pool (first n selections), then extended
-        vectors = np.asarray(self.snap.matrix[self.lay.row[positions]], dtype=np.float32)
-        prefix = self._first_n_selections(scores, vectors, [d for (d, _o), _x in own], n)
-        if not _same(f[: len(prefix)], prefix, NARROW_TOL):
-            return Verdict("unexplained", "the library's result is not its own MMR over its pool")
-        if len(f) > len(prefix):
-            # siftd's n selections may cover n docs where the library's cover fewer: that
-            # takes a different pick among equal MMR scores, which the default "ties" names
+            if not reasons:
+                if mine is None or theirs is None or (mine ^ theirs) - set(inputs["tied_at_cut"]):
+                    return Verdict("unexplained", f"narrowed sets differ: {len(mine or ())} vs {len(theirs or ())}")
+                reasons.append("ties")
+        # 3. so does siftd's own narrow engine over the library's recall
+        first = _by_conversation([{"conversation_id": conv, "score": x} for _c, conv, x in inputs["first"]])
+        if why := _tie_difference(self._replay(inputs["first_pool"], n), first, NARROW_TOL):
+            return Verdict("unexplained", f"siftd's narrow over the library's recall is not the library's MMR: {why}")
+        # 4. the library's pool, deepened as it deepens, is siftd's search_similar over that set
+        narrowed = scope_ords(self.conn, mine) if mine is not None else None
+        depth = 3 * n
+        while True:
+            positions, scores = vector_top(self.snap, self.lay, qv, depth, narrowed)
+            if len(np.unique(self.lay.doc[positions])) >= n or len(positions) < depth:
+                break
+            depth *= 4
+        if depth != inputs["deep_depth"]:
+            return Verdict("unexplained", f"pools deepen to {depth} here and {inputs['deep_depth']} in siftd")
+        own = [((self.names[int(self.lay.doc[p])], int(self.lay.ord[p])), float(x)) for p, x in zip(positions, scores)]
+        kind, why = self._vector_difference(own, [(self.a.chunk_at[c], x) for c, _conv, x in inputs["deep"]], qv)
+        if kind == "unexplained":
+            return Verdict(kind, f"the vector pools differ: {why}")
+        reasons.extend(k for k in kind.split("+") if k != "same")
+        # 5. the library's continuation over siftd's pool is the whole list, past siftd's prefix too
+        if why := _tie_difference(f, self._continue(inputs["deep"], n, qv), NARROW_TOL):
+            return Verdict("unexplained", f"the library's MMR over siftd's deep pool does not give its list: {why}")
+        if len(f) > len(s):
             reasons.append("extended")
-        return _verdict(reasons, f"{len(s)} -> {len(f)} docs")
+        prefix_same = _same(f[: len(s)], s, NARROW_TOL)
+        return _verdict(reasons, f"{len(s)} -> {len(f)} docs", extension_explains=prefix_same)
 
     def rrf(self, q: dict, s: Ranked, f: Ranked, inputs: dict) -> Verdict:
         n = q["n"]
@@ -431,21 +500,44 @@ class Judge:
         if depth > base:
             if len(s) >= n and reasons == ["same"]:
                 return Verdict("unexplained", "the library deepened lists whose fusion siftd filled")
+            # 4. the deeper lists are siftd's at that depth, and fusing siftd's gives the library's list
+            deep = inputs["deep"].get(str(depth))
+            if deep is None:
+                return Verdict("unexplained", f"siftd's lists were not taken {depth} deep")
+            their_v, their_k = deep
+            kind, why = self._vector_difference(own_v, [(self.a.chunk_at[c], x) for c, _conv, x in their_v], qv)
+            if kind == "unexplained":
+                return Verdict(kind, f"the {depth}-deep vector lists differ: {why}")
+            reasons.extend(kind.split("+"))
+            own_kw = [((self.names[d], anchor), rank) for _u, d, anchor, rank in own_k]
+            if why := _tie_difference(own_kw, [((conv, eid), r) for conv, eid, r in their_k]):
+                return Verdict("unexplained", f"the {depth}-deep keyword lists differ beyond tie order: {why}")
+            fused = rrf(
+                [self.a.chunk_at[c] for c, _conv, _x in their_v],
+                [(conv, self.a.unit_of[(conv, eid)], eid) for conv, eid, _r in their_k],
+                covering,
+                lambda d: d,
+                n,
+            )
+            if why := _tie_difference(f, [(it.doc, it.fused()) for it in fused]):
+                return Verdict("unexplained", f"fusing siftd's {depth}-deep lists does not give the library's: {why}")
             reasons.append("extended")
-        return _verdict(reasons, f"lists {base} -> {depth} deep", deepening_moves_scores=True)
+        return _verdict(reasons, f"lists {base} -> {depth} deep", extension_explains=True)
 
 
 #: The order verdict parts are listed in.
 KINDS = ("ties", "rounding", "content-addressed", "recall-scales", "scoped-recall", "extended")
 
 
-def _verdict(reasons: list[str], detail: str, *, deepening_moves_scores: bool = False) -> Verdict:
+def _verdict(reasons: list[str], detail: str, *, extension_explains: bool = False) -> Verdict:
     """Name the approved classes a difference falls in. The judge reaches this only when
     every check held; with no other reason, the inputs were the same and the fusion's
-    own tie-break (MMR's argmax, or the fused order) is the whole difference. (RRF's
-    deepening can itself move scores, so there "extended" alone suffices.)"""
+    own tie-break (MMR's argmax, or the fused order) is the whole difference. "extended"
+    alone suffices where the extension explains the whole difference: RRF's deepening
+    can itself move scores, and a narrow list whose prefix is siftd's list differs only
+    by its tail."""
     parts = [k for k in KINDS if k in reasons]
-    if parts == [] or (parts == ["extended"] and not deepening_moves_scores):
+    if parts == [] or (parts == ["extended"] and not extension_explains):
         parts.insert(0, "ties")
     return Verdict("+".join(parts), detail)
 
@@ -466,8 +558,6 @@ def _classify(judge: Judge, q: dict, fusion: str, siftd: dict, hits: list[ftsvec
     if _same(f, s, tol):
         return Verdict("identical")
     if fusion == "narrow":
-        if _same(f[: len(s)], s, tol) and len(s) < q["n"]:
-            return Verdict("extended", f"{len(s)} -> {len(f)} docs")
         return judge.narrow(q, s, f, siftd["inputs"])
     return judge.rrf(q, s, f, siftd["inputs"])
 
@@ -676,3 +766,10 @@ def ftsvec_key(text: str) -> bytes:
     from ftsvec.keys import chunk_key
 
     return chunk_key(text)
+
+
+def test_frozen_is_untouched(lane: Lane) -> None:
+    """Last: after both sides have run, FROZEN holds the same files, unchanged. (siftd's read-only
+    open of its WAL database makes -wal and -shm files beside the one it opens: the scratch link.)"""
+    frozen = Path(FROZEN or "") / "data"
+    assert sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in frozen.iterdir()) == lane.frozen_before

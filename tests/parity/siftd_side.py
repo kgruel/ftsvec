@@ -16,6 +16,18 @@ comes from:
 - narrow: the keyword recall (ordered conversation ids and mode) and the vector
   pool (``search_similar`` over the narrowed set, in siftd's order);
 - rrf: the 300-deep vector list and the keyword list.
+
+Where the library departs from siftd by design (its recall is taken within the
+scope and is ``max(40, n)`` wide; it continues past siftd's list until it holds
+``n`` docs), this side also computes, from siftd's own tables and functions, what
+the library's rule should give, so the judge never takes the library's word for it:
+
+- narrow: the recall under the library's rule (``within``, plus the conversations
+  tied at its cut), siftd's own narrow engine over that set (``first``, from the
+  pool ``first_pool``), and ``search_similar`` over it deepened fourfold until it
+  covers ``n`` conversations (``deep``);
+- rrf: both lists at depths 300, 1,200 and 4,800 (``deep``), cut short once both
+  lists run out.
 """
 
 from __future__ import annotations
@@ -124,19 +136,36 @@ def _inputs(q: dict, fusion: str, vec: list[float], db: Path, embed_db: Path) ->
     conn = open_database(db, read_only=True)
     econn = open_embeddings_db(embed_db, read_only=True)
     try:
+        n = q["n"]
         if fusion == "narrow":
             recall = fts5_recall_details(conn, q["q"], limit=40)
             narrowed = scope
             if recall.conversation_ids:
                 found = set(recall.conversation_ids)
                 narrowed = found if scope is None else (found & scope or scope)
-            pool = search_similar(econn, vec, limit=3 * q["n"], conversation_ids=narrowed)
+            pool = search_similar(econn, vec, limit=3 * n, conversation_ids=narrowed)
+            within, tied = _recall_within(conn, recall.fts_query, scope, max(40, n))
+            base = set(within) or scope
+            first_pool = search_similar(econn, vec, limit=3 * n, conversation_ids=base)
+            first = _build_vector_list(econn, vec, base, search_limit=3 * n, mmr_limit=n, **_VECTOR_ARGS, db_path=db)
+            depth = 3 * n
+            while True:
+                deep = search_similar(econn, vec, limit=depth, conversation_ids=base)
+                if len({r["conversation_id"] for r in deep}) >= n or len(deep) < depth:
+                    break
+                depth *= 4
             return {
                 "scope": None if scope is None else sorted(scope),
                 "recall": recall.conversation_ids,
                 "mode": recall.mode,
                 "narrowed": None if narrowed is None else sorted(narrowed),
-                "pool": [[r["chunk_id"], r["conversation_id"], float(r["score"])] for r in pool],
+                "pool": _rows(pool),
+                "within": within,
+                "tied_at_cut": tied,
+                "first_pool": _rows(first_pool),
+                "first": _rows(first),
+                "deep": _rows(deep),
+                "deep_depth": depth,
             }
         vector = _build_vector_list(
             econn,
@@ -144,25 +173,75 @@ def _inputs(q: dict, fusion: str, vec: list[float], db: Path, embed_db: Path) ->
             scope,
             search_limit=_RRF_POOL,
             mmr_limit=_RRF_POOL,
-            use_mmr=True,
-            lambda_=_RRF_LAMBDA,
-            mmr_cap=MAX_MMR_CANDIDATES,
-            recency=False,
-            recency_half_life=30.0,
-            recency_max_boost=1.15,
+            **(_VECTOR_ARGS | {"lambda_": _RRF_LAMBDA}),
             db_path=db,
         )
-        keyword = fts5_search_content(conn, q["q"], limit=max(_RRF_POOL, q["n"]), conversation_ids=scope)
-        if scope is not None:
-            keyword = [h for h in keyword if h["conversation_id"] in scope]
+        deep = {}
+        for depth in (max(_RRF_POOL, 3 * n) * 4**k for k in range(3)):
+            lists = (
+                _rows(search_similar(econn, vec, limit=depth, conversation_ids=scope)),
+                _keyword(conn, q, depth, scope),
+            )
+            deep[depth] = lists
+            if len(lists[0]) < depth and len(lists[1]) < depth:
+                break
         return {
             "scope": None if scope is None else sorted(scope),
-            "vector": [[r["chunk_id"], r["conversation_id"], float(r["score"])] for r in vector],
-            "keyword": [[h["conversation_id"], h["event_id"], float(h["rank"])] for h in keyword],
+            "vector": _rows(vector),
+            "keyword": _keyword(conn, q, max(_RRF_POOL, n), scope),
+            "deep": deep,
         }
     finally:
         conn.close()
         econn.close()
+
+
+_VECTOR_ARGS = {
+    "use_mmr": True,
+    "lambda_": 0.7,
+    "mmr_cap": MAX_MMR_CANDIDATES,
+    "recency": False,
+    "recency_half_life": 30.0,
+    "recency_max_boost": 1.15,
+}
+
+
+def _rows(results: list[dict]) -> list:
+    return [[r["chunk_id"], r["conversation_id"], float(r["score"])] for r in results]
+
+
+def _keyword(conn, q: dict, depth: int, scope: set[str] | None) -> list:
+    hits = fts5_search_content(conn, q["q"], limit=depth, conversation_ids=scope)
+    return [
+        [h["conversation_id"], h["event_id"], float(h["rank"])]
+        for h in hits
+        if scope is None or h["conversation_id"] in scope
+    ]
+
+
+def _recall_within(conn, fts_query: str | None, scope: set[str] | None, want: int) -> tuple[list[str], list[str]]:
+    """The library's recall rule on siftd's own FTS table: conversations in scope ordered by
+    their best row's rank, the first ``want`` of them, and every conversation whose best rank
+    equals the last one's (either side may take any of those at the cut). siftd chose the
+    query form (AND, or its OR fallback); the library's rule for that is the same."""
+    if fts_query is None:
+        return [], []
+    best: dict[str, float] = {}
+    cut = None
+    rows = conn.execute(
+        "SELECT conversation_id, rank FROM content_fts WHERE content_fts MATCH ? ORDER BY rank", (fts_query,)
+    )
+    for cid, rank in rows:
+        if scope is not None and cid not in scope:
+            continue
+        if cut is not None and rank > cut:
+            break
+        if cid not in best:
+            best[cid] = rank
+            if len(best) == want:
+                cut = rank
+    tied = sorted(c for c, r in best.items() if r == cut) if cut is not None else []
+    return list(best)[:want], tied
 
 
 if __name__ == "__main__":
