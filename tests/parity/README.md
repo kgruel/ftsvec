@@ -18,6 +18,9 @@ SIFTD_SRC=~/code/siftd FROZEN=/path/to/frozen ./dev parity
   system temp directory; `PARITY_KEEP=1` keeps that directory afterwards.
 - The siftd process runs with `HOME` and every `XDG_*_HOME` pointing at empty
   scratch directories. It is called with explicit paths and never embeds anything.
+- `OPENBLAS_NUM_THREADS` (and `OMP_`/`MKL_`) pass to the siftd side too, so both
+  sides are timed alike. On a loaded machine, set `OPENBLAS_NUM_THREADS=1` for steady
+  latencies.
 - The report is a JSON file at `PARITY_REPORT`, or `ftsvec-parity-report.json` in
   the temp directory. It holds verdict counts, examples, latencies and the
   adoption numbers.
@@ -59,7 +62,7 @@ ones are three:
 | Class | Cause | Source |
 |---|---|---|
 | `ties` | Equal cosines and equal fused scores are ordered by `(doc, chunk ord)`, not by chunk ULID or row. | review fix 9 |
-| `rounding` | Cosines within 1e-6 of each other: siftd scores its sidecar and the library its deduplicated store, so BLAS rounds a row differently. | arithmetic |
+| `rounding` | Cosines within 1e-6 of each other: siftd scores its sidecar and the library its deduplicated store, so multithreaded BLAS rounds a row differently. None occur with `OPENBLAS_NUM_THREADS=1`. | arithmetic |
 | `content-addressed` | Seven chunks repeat an earlier text but have a stored vector up to 4e-4 away. The store keeps one vector per text. | the design |
 | `extended` | siftd stops short of n conversations. The library goes on to n: narrow continues MMR, and RRF deepens its lists. | review fix 8 |
 | `recall-scales` | For n > 40, narrow recalls n docs where siftd recalls 40. | review fix 8 |

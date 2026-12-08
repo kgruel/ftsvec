@@ -33,8 +33,9 @@ anything else fails:
   within runs of equal score; and the library's result is its fusion of its lists.
 - ``rounding``. The same three checks, where the lists agree only within 1e-6 per
   cosine: siftd scores against its sidecar file, the library against its
-  deduplicated store, and BLAS rounds a row by an ulp or two depending on where it
-  sits. Order may then differ between cosines that close.
+  deduplicated store, and multithreaded BLAS rounds a row by an ulp or two
+  depending on where it sits (none occur with ``OPENBLAS_NUM_THREADS=1``). Order may
+  then differ between cosines that close.
 - ``content-addressed`` (design: a vector is keyed on its text). Seven chunks repeat
   an earlier chunk's text but were stored with a vector up to 4e-4 away (embedding
   batches are not bit-reproducible). The store keeps one vector per text, so those
@@ -93,13 +94,15 @@ SIFTD_PYTHON = os.environ.get("SIFTD_PYTHON")
 pytestmark = pytest.mark.skipif(not (SIFTD_SRC and FROZEN), reason="parity lane: set SIFTD_SRC and FROZEN")
 
 SIDE = Path(__file__).resolve().parent / "siftd_side.py"
+BLAS_THREADS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
 SEED = 20261207
 #: siftd reports narrow scores as float64 from float32 parts; the library keeps float32.
 NARROW_TOL = 1e-6
 #: A float32 cosine is one GEMV row. siftd computes it over its sidecar file (dead rows
 #: included), the library over its deduplicated store: the same row lands at another
-#: offset, and BLAS rounds it by a unit or two in the last place (measured: up to
-#: 1.8e-7). Within this tolerance two cosines are a tie whose order may differ.
+#: offset, and multithreaded BLAS splits the two matrices differently, rounding a row
+#: by a unit or two in the last place (measured: up to 1.8e-7; none with
+#: OPENBLAS_NUM_THREADS=1). Within this tolerance two cosines are a tie whose order may differ.
 COSINE_TOL = 1e-6
 #: A plan step that reads a whole index table, FTS5's shadow tables included. (FTS5
 #: reads its one-row config table by SCAN on a connection's first use; that is
@@ -209,6 +212,7 @@ def lane():
 def _run_siftd(scratch: Path, siftd_db: Path, queries: list[dict]) -> tuple[dict, float]:
     home = scratch / "home"
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "TZ": "UTC"}
+    env |= {k: os.environ[k] for k in BLAS_THREADS if k in os.environ}  # both sides time alike
     for name in ("data", "config", "state", "cache"):
         (home / name).mkdir(parents=True)
         env[f"XDG_{name.upper()}_HOME"] = str(home / name)
@@ -301,8 +305,9 @@ class Judge:
         return [(docs[i], s) for i, s in picks if i in within]
 
     def _vector_difference(self, own: Ranked, theirs: Ranked, qv: np.ndarray) -> tuple[str, str]:
-        """How the library's vector list differs from siftd's: ``same``, ``ties``, ``rounding``,
-        ``content-addressed``, or ``unexplained`` with where."""
+        """How the library's vector list differs from siftd's: ``same``, or the approved
+        kinds joined by ``+`` (``ties``, ``rounding``, ``content-addressed``), or
+        ``unexplained`` with where."""
         if own == theirs:
             return "same", ""
         if not _tie_difference(own, theirs):
@@ -320,7 +325,9 @@ class Judge:
             return "unexplained", _tie_difference(own, theirs, COSINE_TOL) or ""
         if why := _tie_difference(a[:m], b[:m], COSINE_TOL):
             return "unexplained", f"with the reassigned chunks set aside: {why}"
-        return "content-addressed", ""
+        if a[:m] == b[:m]:
+            return "content-addressed", ""
+        return ("ties" if not _tie_difference(a[:m], b[:m]) else "rounding") + "+content-addressed", ""
 
     def narrow(self, q: dict, s: Ranked, f: Ranked, inputs: dict) -> Verdict:
         n = q["n"]
@@ -359,7 +366,7 @@ class Judge:
             kind, why = self._vector_difference(own, [(self.a.chunk_at[c], x) for c, _conv, x in pool], qv)
             if kind == "unexplained":
                 return Verdict(kind, f"the vector pools differ: {why}")
-            reasons.append(kind)
+            reasons.extend(kind.split("+"))
         # 4. the library's result is its MMR over its own pool (first n selections), then extended
         vectors = np.asarray(self.snap.matrix[self.lay.row[positions]], dtype=np.float32)
         prefix = self._first_n_selections(scores, vectors, [d for (d, _o), _x in own], n)
@@ -401,7 +408,7 @@ class Judge:
         kind, why = self._vector_difference(own_v, [(self.a.chunk_at[c], x) for c, _conv, x in inputs["vector"]], qv)
         if kind == "unexplained":
             return Verdict(kind, f"the vector lists differ: {why}")
-        reasons.append(kind)
+        reasons.extend(kind.split("+"))
         own_kw = [((self.names[d], anchor), rank) for _u, d, anchor, rank in own_k]
         theirs_kw = [((conv, eid), r) for conv, eid, r in inputs["keyword"]]
         if own_kw != theirs_kw:
@@ -521,20 +528,27 @@ def test_search_matches_siftd(lane: Lane) -> None:
 
 def test_search_latency(lane: Lane) -> None:
     """Search latency on the frozen index, best of three per query after a warm pass, beside
-    siftd's ``hybrid_search`` timed the same way (which also opens its databases per call)."""
+    siftd's ``hybrid_search`` timed the same way (which also opens its databases per call).
+
+    On a loaded machine, multithreaded BLAS inflates the tails of both sides; set
+    ``OPENBLAS_NUM_THREADS=1`` (passed to the siftd side too) for steadier numbers.
+    """
     for q in lane.queries:
         _search(lane, q, "narrow")
-    ours: dict[str, list[float]] = {"narrow": [], "rrf": []}
-    theirs: dict[str, list[float]] = {"narrow": [], "rrf": []}
+    ours: dict[tuple[str, str], list[float]] = {}
+    theirs: dict[tuple[str, str], list[float]] = {}
     for q in lane.queries:
         for fusion in ("narrow", "rrf"):
-            ours[fusion].append(min(_search(lane, q, fusion)[2] for _ in range(3)))
-            theirs[fusion].append(lane.siftd[(q["id"], fusion)]["ms"])
+            mine = min(_search(lane, q, fusion)[2] for _ in range(3))
+            for key in ((fusion, "all"), (fusion, q["kind"])):
+                ours.setdefault(key, []).append(mine)
+                theirs.setdefault(key, []).append(lane.siftd[(q["id"], fusion)]["ms"])
     lane.report["search_ms"] = {
-        "library": {f: _ms(v) for f, v in ours.items()},
-        "siftd_hybrid_search": {f: _ms(v) for f, v in theirs.items()},
+        "library": {f"{f}/{k}": _ms(v) for (f, k), v in ours.items()},
+        "siftd_hybrid_search": {f"{f}/{k}": _ms(v) for (f, k), v in theirs.items()},
         "load_average": os.getloadavg(),
         "cpus": os.cpu_count(),
+        "blas_threads": {k: os.environ.get(k) for k in BLAS_THREADS},
     }
 
 
