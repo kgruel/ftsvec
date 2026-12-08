@@ -42,10 +42,13 @@ def test_add_normalizes_and_dedupes(store: VectorStore) -> None:
         np.zeros((1, DIM), np.float32),
         np.ones((2, DIM), np.float32),
         np.ones((1, 0), np.float32),
+        np.full((1, DIM), 1e38, np.float32),  # finite, but its float32 length overflows: it normalized to zeros
+        np.full((1, DIM), 1e-30, np.float32),  # nonzero, but its float32 length underflows to zero
     ],
 )
 def test_add_refuses_bad_vectors(store: VectorStore, bad: np.ndarray) -> None:
-    """Review fix 10: embeddings.db holds unnormalized vectors, so add() must validate."""
+    """Review fix 10: embeddings.db holds unnormalized vectors, so add() must validate. A stored
+    row is always unit-length."""
     with pytest.raises(ValueError):
         store.add(["a"], bad)
     assert store.snapshot() is None

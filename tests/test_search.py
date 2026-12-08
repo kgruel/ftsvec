@@ -275,6 +275,28 @@ def test_empty_scope_finds_nothing(tmp_path: Path) -> None:
         assert hits == [] and rem.unvectored == 0
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf, 1e38], ids=["nan", "inf", "overflows"])
+def test_a_query_vector_that_cannot_be_normalized_raises(tmp_path: Path, bad: float) -> None:
+    """It became all zeros (every score 0, reported as a healthy hybrid search) or all NaN (narrow
+    returned nothing). A broken embedder is a bug, not an outage: it raises, as a wrong shape does."""
+    ix, store, embedder = _setup(tmp_path)
+    put_text(ix, "a", ["beacon"])
+    ix.embed_missing(store)
+    embedder.overrides["beacon"] = np.full(DIM, bad, np.float32)
+    for fusion in FUSIONS:
+        with pytest.raises(ValueError, match="query vector"):
+            search(ix, "beacon", store=store, fusion=fusion)
+
+
+def test_a_zero_query_vector_scores_zero_as_in_siftd(tmp_path: Path) -> None:
+    ix, store, embedder = _setup(tmp_path)
+    put_text(ix, "a", ["beacon"])
+    ix.embed_missing(store)
+    embedder.overrides["glow"] = np.zeros(DIM, np.float32)
+    hits, rem = search(ix, "glow", store=store, fusion="rrf")
+    assert [h.doc for h in hits] == ["a"] and rem.engine == "hybrid"
+
+
 def test_query_without_words(tmp_path: Path) -> None:
     ix, store, _e = _setup(tmp_path)
     put_text(ix, "a", ["beacon"])

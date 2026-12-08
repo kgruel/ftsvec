@@ -13,6 +13,9 @@
 - `embed_missing` bumps `generation` when it maps docs to vectors.
 - A crash before a store's first commit no longer leaves a vectors file whose
   header every later snapshot refuses.
+- `VectorStore.add` refuses a row whose float32 length overflows (it was stored
+  as zeros), and `search` raises `ValueError` for a query vector that is not
+  finite or whose length overflows.
 
 ## [0.1.0] - unreleased
 

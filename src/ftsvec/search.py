@@ -181,8 +181,11 @@ def _query_vector(store: VectorStore, q: str, dim: int) -> np.ndarray:
     vec = np.asarray(store.embedder.embed([q], "query"), dtype=np.float32)
     if vec.shape != (1, dim):
         raise ValueError(f"embedder returned {vec.shape} for one query; the store is {dim}-dimensional")
-    norm = np.linalg.norm(vec[0])
-    return vec[0] / norm if norm > 0 else np.zeros(dim, dtype=np.float32)
+    with np.errstate(over="ignore"):  # an overflowing length raises below
+        norm = np.linalg.norm(vec[0])
+    if not (np.isfinite(vec).all() and np.isfinite(norm)):
+        raise ValueError("embedder returned a query vector that is not finite or whose length overflows float32")
+    return vec[0] / norm if norm > 0 else np.zeros(dim, dtype=np.float32)  # zero scores everywhere, as siftd
 
 
 def search(

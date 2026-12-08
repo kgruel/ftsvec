@@ -209,16 +209,20 @@ class VectorStore:
     def add(self, texts: Sequence[str], vectors: np.ndarray) -> int:
         """Store vectors for texts it lacks; returns how many rows were appended.
 
-        Each row is L2-normalized; a row that is not finite or has zero length is
-        refused. A text already stored (or repeated in this call) keeps its first vector.
+        Each row is L2-normalized in float32 (siftd's arithmetic, so rows are
+        bit-identical); a row that normalization would not leave unit-length is
+        refused: not finite, or a float32 length that is zero or overflows.
+        A text already stored (or repeated in this call) keeps its first vector.
         """
         matrix = np.array(vectors, dtype=np.float32, copy=True)
         if matrix.ndim != 2 or matrix.shape[0] != len(texts) or matrix.shape[1] == 0:
             raise ValueError(f"vectors must be ({len(texts)}, dim), got {matrix.shape}")
         if not np.isfinite(matrix).all():
             raise ValueError("vectors must be finite")
-        if (np.linalg.norm(matrix, axis=1) == 0).any():
-            raise ValueError("vectors must not be zero")
+        with np.errstate(over="ignore"):  # an overflowing length is refused below
+            norms = np.linalg.norm(matrix, axis=1)
+        if (norms == 0).any() or not np.isfinite(norms).all():
+            raise ValueError("vectors must have a nonzero length that float32 can hold")
         _normalize_rows_in_place(matrix)
         keys = [chunk_key(t) for t in texts]
         conn = self._write()
