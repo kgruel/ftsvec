@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Narrow scores never rise along a list, even after deepening.
+- `search`, `doc_vectors` and `match_units` read one snapshot, so a writer
+  committing mid-read can no longer tear them, and a compaction landing between
+  the index read and the store read no longer leaves docs unvectored.
+- `ensure_schema` and `drop` land whole; a rollback after `ensure_schema` no
+  longer leaves tables without meta.
+- `embed_missing` bumps `generation` when it maps docs to vectors.
+
 ## [0.1.0] - unreleased
 
 First version, built from siftd at `692be278` (see the README's Provenance section).

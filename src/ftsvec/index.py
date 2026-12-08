@@ -137,7 +137,9 @@ class Index:
 
     @property
     def generation(self) -> int:
-        """A counter bumped by every put that changed something and every delete: a cheap fingerprint."""
+        """A counter bumped by every write that changes what a read returns: a put that changed
+        something, a delete, and an ``embed_missing`` that mapped docs to vectors. A cheap
+        fingerprint for caching ``doc_vectors``."""
         if not self.present:
             return 0
         row = self.conn.execute("SELECT value FROM searchidx_meta WHERE key = 'generation'").fetchone()

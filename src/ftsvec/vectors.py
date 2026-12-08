@@ -134,14 +134,16 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
         by_doc: dict[int, list[int | None]] = {}
         for doc, sha, _text in chunks:
             by_doc.setdefault(doc, []).append(found.get(sha))
-        conn.executemany(
-            "INSERT OR REPLACE INTO searchidx_vrows (doc, space, epoch, rows) VALUES (?, ?, ?, ?)",
-            [
-                (doc, store.space, epoch, np.array(rows, dtype="<i4").tobytes())
-                for doc, rows in by_doc.items()
-                if None not in rows
-            ],
-        )
+        maps = [
+            (doc, store.space, epoch, np.array(rows, dtype="<i4").tobytes())
+            for doc, rows in by_doc.items()
+            if None not in rows
+        ]
+        if maps:
+            conn.executemany(
+                "INSERT OR REPLACE INTO searchidx_vrows (doc, space, epoch, rows) VALUES (?, ?, ?, ?)", maps
+            )
+            index._bump()  # per batch: a run an outage stops part way has still changed what doc_vectors reads
     vectored = conn.execute("SELECT COUNT(*) FROM searchidx_vrows WHERE space = ?", (store.space,)).fetchone()[0]
     docs = conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
     return Coverage(docs=docs, vectored=vectored, embedded=embedded, reused=len(reused))

@@ -7,7 +7,19 @@ from pathlib import Path
 
 import pytest
 
-from ftsvec import Chunk, Index, SchemaMismatch, Unit, VectorStore, drop, match_units, matches, search
+from ftsvec import (
+    Chunk,
+    EmbedderUnavailable,
+    Index,
+    SchemaMismatch,
+    Unit,
+    VectorStore,
+    doc_vectors,
+    drop,
+    match_units,
+    matches,
+    search,
+)
 from ftsvec.keys import chunk_key
 
 from .conftest import StubEmbedder, put_text
@@ -61,6 +73,31 @@ def test_generation_is_a_cheap_fingerprint(ix: Index) -> None:
     g1 = ix.generation
     ix.delete("d")
     assert g0 < g1 < ix.generation
+
+
+def test_generation_moves_when_embed_missing_maps_docs(tmp_path: Path) -> None:
+    """An atlas that cached doc_vectors before embedding must see the vectors arrive, including
+    when an outage stops embed_missing part way and the caller commits what it mapped."""
+    embedder = StubEmbedder()
+    store = VectorStore(tmp_path / "v", embedder)
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    put_text(ix, "a", ["lanterns over water"])
+    g = ix.generation
+    assert doc_vectors(ix, store).ids == []
+    ix.embed_missing(store)
+    assert doc_vectors(ix, store).ids == ["a"] and ix.generation > g
+    g = ix.generation
+    ix.embed_missing(store)  # nothing left to map
+    assert ix.generation == g
+    for i in range(300):  # two batches of docs (256 a batch)
+        put_text(ix, f"b{i:03d}", [f"text {i}"])
+    for i in range(256):  # the first batch's texts are already in the store; the second batch must embed
+        store.add([f"text {i}"], embedder.vector(f"text {i}")[None, :])
+    g = ix.generation
+    embedder.unavailable = True
+    with pytest.raises(EmbedderUnavailable):
+        ix.embed_missing(store)
+    assert ix.generation > g and len(doc_vectors(ix, store).ids) == 257
 
 
 def test_generation_moves_on_a_chunk_only_change(ix: Index) -> None:
