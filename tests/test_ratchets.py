@@ -23,8 +23,12 @@ MODULES = sorted(SRC.glob("*.py"))
 NUMPY_ALLOWED = {"rank.py", "store.py", "vectors.py", "search.py"}
 # Review fix 1: no bundled embedder, so nothing reaches a network or reads config.
 FORBIDDEN_MODULES = {"http", "urllib.request", "socket", "tomllib", "ssl", "fastembed", "httpx", "requests"}
-# Ratchet 2: no ambient state. The allowlist starts (and stays) empty.
-AMBIENT_ALLOWED: set[tuple[str, str]] = set()
+# Ratchet 2: no ambient state.
+AMBIENT_ALLOWED: set[tuple[str, str]] = {
+    # The index's holder id: drawn once by ensure_schema and stored in searchidx_meta, so
+    # no read depends on it. Two indexes sharing a store must never draw the same id.
+    ("index.py", "import secrets"),
+}
 AMBIENT_NAMES = {
     "os.environ",
     "os.getenv",
@@ -39,8 +43,20 @@ AMBIENT_NAMES = {
     "time.time",
     "time.sleep",
     "time.monotonic",
+    "os.urandom",
+    "os.getrandom",
 }
-AMBIENT_MODULES = {"threading", "subprocess", "multiprocessing", "concurrent", "asyncio", "datetime"}
+AMBIENT_MODULES = {
+    "threading",
+    "subprocess",
+    "multiprocessing",
+    "concurrent",
+    "asyncio",
+    "datetime",
+    "secrets",
+    "random",
+    "uuid",
+}
 # Ratchet 4: the knob set.
 SEARCH_KNOBS = {"index", "q", "n", "scope", "store", "fusion"}
 
@@ -109,6 +125,8 @@ def _ambient_uses(path: Path) -> set[str]:
                 found.add(dotted)
         elif isinstance(node, ast.Name) and node.id in {"getenv", "expanduser"}:
             found.add(node.id)
+        elif isinstance(node, ast.ImportFrom) and node.module:  # from os import environ
+            found |= {f"{node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in AMBIENT_NAMES}
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
@@ -120,7 +138,7 @@ def _ambient_uses(path: Path) -> set[str]:
 
 
 def test_no_ambient_state() -> None:
-    """Ratchet 2. The one random value, the index's holder id, is drawn once by ensure_schema and stored."""
+    """Ratchet 2. The one allowed use is the index's holder id (see AMBIENT_ALLOWED)."""
     uses = {(p.name, use) for p in MODULES for use in _ambient_uses(p)}
     assert uses <= AMBIENT_ALLOWED, uses - AMBIENT_ALLOWED
 
@@ -132,6 +150,17 @@ def test_ambient_detector_has_teeth(tmp_path: Path) -> None:
         "x = os.environ['A']; y = Path.home(); time.sleep(1); conn.execute('ATTACH DATABASE ? AS o')\n"
     )
     assert _ambient_uses(probe) == {"os.environ", "Path.home", "time.sleep", "ATTACH", "import threading"}
+    probe.write_text(
+        "import secrets, random, uuid, os\nfrom os import environ\nfrom time import sleep as nap\nx = os.urandom(8)\n"
+    )
+    assert _ambient_uses(probe) == {
+        "import secrets",
+        "import random",
+        "import uuid",
+        "os.environ",
+        "time.sleep",
+        "os.urandom",
+    }
 
 
 def test_search_knobs() -> None:

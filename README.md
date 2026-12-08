@@ -126,7 +126,8 @@ Each of these is held by a test in `tests/`.
 - **Import closure.** The library imports only the standard library and numpy.
   numpy appears only in `rank`, `store`, `vectors` and `search`.
 - **No ambient state.** No environment reads, home paths, clocks, threads,
-  subprocesses or `ATTACH`. The allowlist is empty.
+  subprocesses, randomness or `ATTACH`. The allowlist holds one entry: the
+  index's holder id, which `ensure_schema` draws once with `secrets` and stores.
 - **O(doc) writes.** No statement that `put` or `delete` runs plans a scan of an
   index table. Deleting one doc does not cost more as the corpus grows.
 - **Fixed knobs.** The arguments of `search()` stay within
