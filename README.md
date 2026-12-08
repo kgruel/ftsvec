@@ -155,9 +155,17 @@ Each of these is held by a test in `tests/`.
   `coverage`, `matches` and `match_units` each pin one snapshot of the index (or
   join the caller's transaction), and read the store after it in one
   transaction. Readers in other processes may run while a writer puts, embeds
-  and compacts. A compaction landing between the two moves rows; the read finds
-  every row it moved, through the move map or, once that map is dropped, by text
-  key, so it never loses a vector the store still holds.
+  and compacts:
+  - A compaction landing between the two moves rows. The read finds every row it
+    moved, through the move map or, once that map is dropped, by text key, so it
+    never loses a vector the store still holds.
+  - A compaction that drops vectors the snapshot still refers to (those of a doc
+    deleted or changed since the snapshot was pinned) leaves the snapshot
+    unresolvable. The read starts again on fresh snapshots, and raises
+    `RuntimeError` if compactions keep overtaking it.
+  - A read inside the caller's transaction keeps the caller's snapshot and cannot
+    start again. There such a doc counts as unvectored, as it does in an index
+    whose holder was forgotten before a compaction.
 - **The library never commits.** The caller owns the transaction.
 - **Determinism.** Ties break on `(doc id, chunk ord)`. Any history of puts and
   deletes that reaches the same docs gives the same tables and results, under any

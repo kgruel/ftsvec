@@ -56,6 +56,10 @@
   search without saying why. A read now takes the store's rows, move maps and
   text keys from one transaction, and finds a row whose map is gone by its text
   key.
+- A read overtaken by a compaction that drops vectors its snapshot still refers
+  to (those of a doc deleted since) starts again on fresh snapshots, rather than
+  show that doc without vectors. It raises `RuntimeError` if compactions keep
+  overtaking it.
 
 ## [0.1.0] - unreleased
 

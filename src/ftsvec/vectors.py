@@ -31,6 +31,9 @@ _EMBED_BATCH = 64
 #: Below this share of the store's rows, score only the selected rows (gather);
 #: above it, score every row and pick (siftd's _MASK_SCOPE_SHARE, same measurement).
 _GATHER_SHARE = 0.15
+#: How many times a read starts again when compactions keep dropping vectors its
+#: index snapshot refers to before it can read the store.
+_ATTEMPTS = 5
 
 
 @dataclass(frozen=True)
@@ -68,19 +71,33 @@ def resolved(index: Index, store: VectorStore) -> Iterator[tuple[Snapshot, Layou
     The index snapshot is pinned first (see ``reading``) and the store read after it, in one
     store transaction, so the store is never older than the row maps. A compaction can still
     land in between. Rows it moved are found through its move map, or by text key once that map
-    is deleted (``_layout``).
+    is deleted (``_layout``). Rows it dropped belonged to docs deleted or changed since the
+    snapshot was pinned, which no commit ever showed without vectors: when the store's epoch
+    moved after the pin and some doc's vectors are gone, the read starts again on fresh
+    snapshots, and raises RuntimeError if compactions keep overtaking it. A read inside the
+    caller's transaction cannot start again; there, as for an index whose holder was forgotten
+    before a compaction, a doc whose vectors are gone counts as unvectored.
     """
-    with reading(index.conn):
-        yield _layout(index, store)
+    for _attempt in range(_ATTEMPTS):
+        before = store._epoch()
+        with reading(index.conn) as began:
+            epoch, got, lost = _layout(index, store)
+            if not (lost and began and epoch != before):
+                yield got
+                return
+    raise RuntimeError(
+        f"{store.dir}: compactions keep dropping vectors this read's index snapshot holds before it can"
+        " read them; is a compaction looping?"
+    )
 
 
-def _layout(index: Index, store: VectorStore) -> tuple[Snapshot, Layout] | None:
-    """Read the row maps and resolve them in one store snapshot: ``(snap, layout)``.
+def _layout(index: Index, store: VectorStore) -> tuple[int, tuple[Snapshot, Layout] | None, int]:
+    """Read the row maps and resolve them in one store snapshot: ``(epoch, (snap, layout), lost)``.
 
     Call it inside ``reading(index.conn)``. Rows of older epochs map forward through the
     store's move maps. A row the maps cannot place (its map deleted, or the row dropped) is
-    looked up by its text key in the same snapshot. Docs some of whose vectors the store no
-    longer has are left out (complete docs only).
+    looked up by its text key in the same snapshot. ``lost`` counts the docs some of whose
+    vectors the store no longer has; they are left out (complete docs only).
     """
     rows = index.conn.execute(
         "SELECT v.doc, v.epoch, v.rows FROM searchidx_docs d"
@@ -98,7 +115,7 @@ def _layout(index: Index, store: VectorStore) -> tuple[Snapshot, Layout] | None:
     # the maps cannot place.
     with store._pinned() as at:
         if at is None or at.snap is None:
-            return None
+            return (0 if at is None else at.epoch), None, len(rows)
         snap = at.snap
         for epoch in np.unique(epochs[epochs != snap.epoch]):
             on = epochs == epoch
@@ -114,7 +131,7 @@ def _layout(index: Index, store: VectorStore) -> tuple[Snapshot, Layout] | None:
     # changed after the snapshot was pinned) is unvectored: complete docs only.
     lost = np.unique(doc[(row < 0) | (row >= snap.matrix.shape[0])])
     keep = ~np.isin(doc, lost)
-    return snap, Layout(doc=doc[keep], ord=ords[keep], row=row[keep])
+    return snap.epoch, (snap, Layout(doc=doc[keep], ord=ords[keep], row=row[keep])), len(lost)
 
 
 def _rows_by_key(index: Index, at: Pinned, doc: np.ndarray, ords: np.ndarray) -> np.ndarray:
@@ -151,7 +168,7 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
     conn = index.conn
     assert index.holder is not None
     store._register(index.holder)
-    current = store._rows_for(())[0]
+    current = store._epoch()
     todo = [
         r[0]
         for r in conn.execute(

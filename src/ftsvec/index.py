@@ -60,7 +60,7 @@ class SchemaMismatch(Exception):
 
 
 @contextmanager
-def reading(conn: sqlite3.Connection) -> Iterator[None]:
+def reading(conn: sqlite3.Connection) -> Iterator[bool]:
     """Hold one snapshot of ``conn`` for a read of several statements.
 
     Outside a transaction every SELECT sees the latest commit, so a writer committing
@@ -68,13 +68,15 @@ def reading(conn: sqlite3.Connection) -> Iterator[None]:
     for the read and ends it afterwards (there is nothing to undo), or joins the
     caller's transaction when one is open. The snapshot is pinned on entry, so a
     store snapshot taken inside is never older than the row maps the index holds.
+    Yields whether it began the transaction (a read that did can start again on a
+    fresh snapshot; one that joined the caller's cannot).
     """
     began = not conn.in_transaction
     if began:
         conn.execute("BEGIN")
     try:
         conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()  # SQLite takes the snapshot at a read
-        yield
+        yield began
     finally:
         if began and conn.in_transaction:
             conn.execute("ROLLBACK")

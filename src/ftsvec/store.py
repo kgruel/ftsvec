@@ -177,6 +177,16 @@ class VectorStore:
         with self._pinned() as at:
             return None if at is None else at.snap
 
+    def _epoch(self) -> int:
+        """The committed epoch (0 for a space with no store yet). Never writes."""
+        conn = self._read()
+        if conn is None:
+            return 0
+        try:
+            return int(self._meta(conn).get("epoch", 0))
+        finally:
+            conn.close()
+
     def _rows_for(self, keys: Iterable[bytes]) -> tuple[int, dict[bytes, int]]:
         """``(epoch, {key: row})`` for the keys the store holds, read in one transaction."""
         conn = self._read()

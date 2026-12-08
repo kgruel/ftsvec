@@ -8,15 +8,19 @@ between the store snapshot and the row-map read made every doc look unvectored.
 
 The index snapshot and the store are two databases, so a compaction can still land
 between a read pinning its index snapshot and reading the store. Rows it moved must stay
-reachable, through its move map or, once that map is deleted, by text key.
+reachable, through its move map or, once that map is deleted, by text key. Rows it
+dropped belonged to docs deleted or changed after the snapshot was pinned; the read must
+then start again on fresh snapshots rather than show such a doc without vectors.
 
-Each test injects the writer's commit just before the j-th SELECT a read runs (a trace
+Most tests inject the writer's commit just before the j-th SELECT a read runs (a trace
 callback on the reader's connection, so the interleaving is exact, not timed), for every
-j, and compares the read with the same read on an undisturbed copy.
+j, and compare the read with the same read on an undisturbed copy. The last runs readers
+in other processes against a writer that adds, deletes and compacts.
 """
 
 from __future__ import annotations
 
+import multiprocessing
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -25,7 +29,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ftsvec import Index, VectorStore, doc_vectors, match_units, matches, search
+from ftsvec import Index, Remainder, VectorStore, doc_vectors, match_units, matches, search
 
 from .conftest import DIM, StubEmbedder, put_text
 
@@ -92,6 +96,16 @@ def _compact_past(path: Path, store: VectorStore) -> None:
     store.add(["another orphan text"], np.ones((1, DIM), np.float32))
     conn = sqlite3.connect(path)
     assert store.compact(Index(conn)) == 1
+    conn.close()
+
+
+def _delete_and_compact(path: Path, store: VectorStore) -> None:
+    """Delete d3, commit, compact: d3's vector goes with the orphan."""
+    conn = sqlite3.connect(path)
+    ix = Index(conn)
+    ix.delete("d3")
+    conn.commit()
+    assert store.compact(ix) == 2
     conn.close()
 
 
@@ -180,6 +194,16 @@ def test_a_read_whose_move_map_was_deleted_still_finds_its_vectors(tmp_path: Pat
         assert read == before, (name, j)
 
 
+@pytest.mark.parametrize("name", sorted(READS))
+def test_a_read_whose_vectors_were_compacted_away_reads_again(tmp_path: Path, name: str) -> None:
+    """A read that pinned its snapshot while d3 existed, overtaken by d3's deletion and a compaction
+    that drops d3's vectors: that snapshot can no longer be resolved. The read returns what it
+    would before the write or after it, never d3 without its vectors."""
+    before, after, got = _runs(tmp_path, name, _delete_and_compact)
+    for j, read in enumerate(got):
+        assert read in (before, after), (name, j)
+
+
 def test_a_read_in_the_callers_transaction_keeps_vectors_whose_move_map_was_deleted(tmp_path: Path) -> None:
     """A caller's own read transaction holds one snapshot across its reads, however old. Compactions
     since it was pinned moved its rows and deleted the map from its epoch; the rows are found by
@@ -192,3 +216,139 @@ def test_a_read_in_the_callers_transaction_keeps_vectors_whose_move_map_was_dele
     _compact_past(path, store)
     assert (READS["narrow"](ix, store), READS["coverage"](ix, store)) == before
     conn.rollback()
+
+
+def test_a_read_in_the_callers_transaction_counts_vectors_compacted_away_as_unvectored(tmp_path: Path) -> None:
+    """The stated exception: a doc deleted after the caller's snapshot was pinned, and its vectors
+    compacted away, is still in that snapshot but has no vectors any more. The read cannot start
+    again on a fresh snapshot, so it counts that doc as unvectored, as for a forgotten holder."""
+    path, store = _build(tmp_path / "db")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    ix = Index(conn)
+    conn.execute("BEGIN")
+    assert search(ix, "beacon", n=8, store=store)[1] == Remainder("hybrid", None, 0, False)
+    _delete_and_compact(path, store)
+    hits, rem = search(ix, "beacon", n=8, store=store)
+    assert rem == Remainder("hybrid", None, 1, False)
+    assert {h.doc: h.via for h in hits}["d3"] == {"keyword"}
+    conn.rollback()
+    hits, rem = search(ix, "beacon", n=8, store=store)
+    assert rem == Remainder("hybrid", None, 0, False) and "d3" not in {h.doc for h in hits}
+
+
+def _overtaking(path: Path, store: VectorStore) -> Callable[[str], None]:
+    """A trace callback for a reader's connection: just before each read of the row maps (after
+    the read pinned its snapshot, before it reads the store), delete one more doc and compact its
+    vector away."""
+    left = [f"d{i}" for i in range(8)]
+
+    def trace(sql: str) -> None:
+        if _is_select(sql) and "searchidx_vrows" in sql and left:
+            conn = sqlite3.connect(path)
+            ix = Index(conn)
+            ix.delete(left.pop())
+            conn.commit()
+            assert store.compact(ix) >= 1
+            conn.close()
+
+    return trace
+
+
+def test_a_read_overtaken_on_every_attempt_raises(tmp_path: Path) -> None:
+    """When compactions keep dropping vectors of the read's snapshot before it can read the store,
+    the read starts again a few times and then raises, rather than return those docs as
+    unvectored or fall back to keyword search."""
+    path, store = _build(tmp_path / "db")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    ix = Index(conn)
+    conn.set_trace_callback(_overtaking(path, store))
+    with pytest.raises(RuntimeError, match="compactions keep dropping vectors"):
+        search(ix, "beacon", n=8, store=store)
+
+
+def test_a_read_in_the_callers_transaction_never_starts_again(tmp_path: Path) -> None:
+    """Starting again would find the caller's snapshot unchanged, so a read in the caller's
+    transaction resolves what it can, once, even with a compaction landing inside it."""
+    path, store = _build(tmp_path / "db")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    ix = Index(conn)
+    conn.execute("BEGIN")
+    assert ix.coverage(store).vectored == 8
+    conn.set_trace_callback(_overtaking(path, store))
+    assert search(ix, "beacon", n=8, store=store)[1] == Remainder("hybrid", None, 1, False)
+    conn.set_trace_callback(None)
+    conn.rollback()
+    assert ix.coverage(store).vectored == 7
+
+
+# -- readers in other processes ------------------------------------------------------------------
+
+_ROUNDS = 40
+
+
+def _searching(db: str, root: str, ready, stop, out) -> None:
+    """Hybrid searches on a ``mode=ro`` connection until ``stop``. Every doc the writer commits has
+    vectors, so every search must be hybrid with nothing unvectored and every hit found by vector.
+    Reports how many searches ran, or the first that broke that."""
+    try:
+        store = VectorStore(Path(root), StubEmbedder())
+        ix = Index(sqlite3.connect(f"file:{db}?mode=ro", uri=True))
+        runs = 0
+        while True:
+            for fusion in ("narrow", "rrf"):
+                hits, rem = search(ix, "beacon", n=5, store=store, fusion=fusion)
+                vectored = all("vector" in h.via for h in hits) and "keep" in {h.doc for h in hits}
+                if rem != Remainder("hybrid", None, 0, False) or not vectored:
+                    out.put(("lost vectors", fusion, repr(rem), [(h.doc, sorted(h.via)) for h in hits]))
+                    return
+                runs += 1
+            if runs == 2:
+                ready.wait()
+            elif stop.is_set():
+                break
+        out.put(("ok", runs))
+    except BaseException as e:
+        out.put(("raised", repr(e)))
+
+
+def test_readers_in_other_processes_never_lose_vectors_to_a_compaction(tmp_path: Path) -> None:
+    """Each round puts a doc with its vectors (one commit), deletes the previous one, and compacts.
+    embed_missing remaps every doc to the store's current epoch, so each compaction also deletes
+    the previous move map. Readers pin index snapshots throughout; none may see a doc lose its
+    vectors, whether its rows were moved (map deleted) or dropped (the doc deleted since)."""
+    db = tmp_path / "app.db"
+    store = VectorStore(tmp_path / "vectors", StubEmbedder())
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode = WAL")
+    ix = Index.ensure_schema(conn)
+    put_text(ix, "keep", ["beacon steady harbour"])
+    ix.embed_missing(store)
+    conn.commit()
+
+    ctx = multiprocessing.get_context("spawn")
+    ready, stop, out = ctx.Barrier(3), ctx.Event(), ctx.Queue()
+    readers = [ctx.Process(target=_searching, args=(str(db), str(store.dir.parent), ready, stop, out)) for _ in "ab"]
+    for p in readers:
+        p.start()
+    compactions = 0
+    try:
+        ready.wait(timeout=60)
+        for i in range(_ROUNDS):
+            put_text(ix, f"temp-{i}", [f"beacon transient {i}"])
+            ix.embed_missing(store)
+            conn.commit()
+            if i:
+                ix.delete(f"temp-{i - 1}")
+                conn.commit()
+                compactions += store.compact(ix) > 0
+    finally:
+        stop.set()
+        ready.abort()
+        reports = [out.get(timeout=60) for _ in readers]
+        for p in readers:
+            p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+        conn.close()
+    assert compactions == _ROUNDS - 1
+    assert [r[0] for r in reports] == ["ok", "ok"], reports
