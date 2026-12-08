@@ -166,3 +166,48 @@ def search_archive(
         ],
         "note": note,
     }
+
+
+def _demo_post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """A stand-in endpoint: hashed bag-of-words vectors, so the demo needs no network or model."""
+    import hashlib
+    import re
+
+    rows = []
+    for text in payload["input"]:
+        vec = np.zeros(payload["dimensions"], dtype=np.float32)
+        for word in re.findall(r"\w+", text.lower()):
+            vec[int.from_bytes(hashlib.sha256(word.encode()).digest()[:4], "little") % len(vec)] += 1.0
+        rows.append({"embedding": (vec if vec.any() else vec + 1.0).tolist()})
+    return 200, {"data": rows}
+
+
+def main() -> None:
+    """Index two platforms into a throwaway catalog, embed, and search it."""
+    import json
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        conn = sqlite3.connect(root / "search.db")
+        conn.execute("CREATE TABLE catalog_keys (platform TEXT, item_type TEXT, item_id TEXT)")
+        items = [
+            Item("bsky", "post", "1", body="Lanterns over the harbour tonight", author="ana"),
+            Item("bsky", "post", "2", body="Rust borrow checker rant", keywords="rust"),
+            Item("hn", "story", "9", title="A history of harbour lighthouses", body="Lighthouses and lanterns."),
+        ]
+        conn.executemany(
+            "INSERT INTO catalog_keys VALUES (?, ?, ?)", [(i.platform, i.item_type, i.item_id) for i in items]
+        )
+        for platform in ("bsky", "hn"):
+            index_items(conn, platform, [i for i in items if i.platform == platform])
+        vectors = store(root, HttpEmbedder(_demo_post, model="demo", dims=64))
+        print("embedded:", embed_pending(conn, vectors))
+        conn.commit()
+        print(json.dumps(search_archive(conn, vectors, "harbour lanterns"), indent=2))
+        print(json.dumps(search_archive(conn, vectors, "lanterns", platform="hn"), indent=2))
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

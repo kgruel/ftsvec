@@ -157,3 +157,12 @@ def test_identity_ignores_the_endpoint_host() -> None:
     homelab = sa.HttpEmbedder(Transport(), model="bge-small", dims=384)
     assert laptop.identity == homelab.identity == "openai-compatible|bge-small||384"
     assert np.asarray(Transport().bow.vector("x")).shape == (32,)
+
+
+def test_the_example_runs_as_a_script() -> None:
+    """``python examples/stream_archiver_search.py`` runs its demo end to end."""
+    import subprocess
+
+    out = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, check=True).stdout
+    assert "embedded: Coverage(docs=3, vectored=3" in out
+    assert '"id": "hn/story/9"' in out and '"matched_by": [' in out
