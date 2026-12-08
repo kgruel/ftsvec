@@ -5,7 +5,8 @@
 #   setup    create .venv with Python 3.12 and the dev dependencies (uv sync)
 #   lint     ty check + ruff check (with autofix) + ruff format
 #   test     the default suite (no siftd, no network); extra args go to pytest
-#   check    lint without fixing, then the default suite (CI equivalent)
+#   check    lint without fixing, then the default suite (plus specs/ if spock is installed)
+#   spec     run formal protocol models in specs/ via spock test
 #   parity   the parity lane against a siftd checkout on the frozen snapshot;
 #            needs SIFTD_SRC and FROZEN; builds siftd into .parity-venv
 #            (offline, not editable) unless SIFTD_PYTHON is set
@@ -36,6 +37,12 @@ case "$cmd" in
         run ruff check src/ tests/ examples/
         run ruff format --check src/ tests/ examples/
         run pytest -q -n 4 "$@"
+        if command -v spock >/dev/null 2>&1; then
+            spock test specs/
+        fi
+        ;;
+    spec)
+        spock test specs/ "$@"
         ;;
     parity)
         : "${SIFTD_SRC:?set SIFTD_SRC to a siftd checkout}"

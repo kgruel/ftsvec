@@ -213,7 +213,8 @@ Adapted:
 ./dev setup    # .venv with Python 3.12 (uv)
 ./dev lint     # ty, ruff (fixes), ruff format
 ./dev test     # the default suite: no siftd, no network
-./dev check    # lint without fixing, then the suite
+./dev check    # lint without fixing, then the suite (plus specs/ if spock is installed)
+./dev spec     # formal protocol models in specs/ via spock test
 ./dev parity   # opt-in: against siftd on a frozen snapshot (tests/parity/README.md)
 ```
 

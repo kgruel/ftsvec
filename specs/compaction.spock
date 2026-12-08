@@ -1,0 +1,500 @@
+// Concurrency protocol for ftsvec's two-database snapshot seam:
+//   - app.db (Index): searchidx_docs / searchidx_chunks / searchidx_vrows
+//   - space.sqlite + vectors.<epoch>.f32 (VectorStore): meta / vec / fwd / holders
+//
+// Faithful to src/ftsvec/store.py and src/ftsvec/vectors.py.
+//
+// Models:
+//   - fixed:              current protocol (3a8c230 + 37444e2 + 204abff); must hold all invariants
+//   - bug_cleanup:        pre-204abff cleanup (deletes every file != new_epoch) -> live_file_exists fails
+//   - bug_no_retry:       pre-3a8c230 resolved() (no retry on lost vectors) -> no_silent_vector_loss fails
+//   - bug_no_key_fallback: pre-37444e2 _layout() (no _rows_by_key fallback) -> no_silent_vector_loss fails
+//   - probe_uncommitted:  writer holds uncommitted put+embed_missing while compactor runs -> explores documented caveat
+
+type Doc;
+type Compactor;
+type Reader;
+
+const MAX_EPOCH: Int;
+const MAX_ATTEMPTS: Int;
+const MAX_PIN: Int;
+
+// Protocol toggles (all true in the real code; flipped individually in regression models).
+const SAFE_CLEANUP: Bool;
+const RETRY_ON_LOST: Bool;
+const FALLBACK_BY_KEY: Bool;
+const ALLOW_UNCOMMITTED_COMPACT: Bool;
+
+type Epoch = 0..=MAX_EPOCH;
+type Attempt = 1..=MAX_ATTEMPTS;
+type PinAttempt = 1..=MAX_PIN;
+
+type CompPc =
+    | CompIdle
+    | CompCleanup { old_epoch: Epoch, new_epoch: Epoch }
+
+type ReaderPc =
+    | RIdle
+    | RReadEpoch { attempt: Attempt, before: Epoch }
+    | RPinnedIndex { attempt: Attempt, before: Epoch, snap_vrows: Map<Doc, Option<Epoch>> }
+    | RPinningStore {
+        attempt: Attempt,
+        before: Epoch,
+        snap_vrows: Map<Doc, Option<Epoch>>,
+        pin_attempt: PinAttempt,
+        meta_epoch: Epoch,
+        meta_vec: Set<Doc>,
+        meta_fwd: Set<Epoch>,
+      }
+    | RDone { lost: Bool }
+    | RContention
+
+struct State {
+    // Committed app.db state: every doc in ix_docs has a chunk with text key = doc.
+    ix_docs: Set<Doc>,
+    // For every doc, Some(e) if searchidx_vrows maps it at store epoch e; None otherwise.
+    ix_vrows: Map<Doc, Option<Epoch>>,
+    // Optional uncommitted doc (put + embed_missing in an open transaction on app.db).
+    tx_doc: Option<Doc>,
+    tx_vrow_epoch: Option<Epoch>,
+    // Optional in-flight embed_missing on an ALREADY-committed unvectored doc (vectors.py:196-215):
+    // store.add() + _rows_for() ran at `embed_epoch`, before writing searchidx_vrows and committing.
+    embed_doc: Option<Doc>,
+    embed_epoch: Option<Epoch>,
+
+    // Committed space.sqlite state.
+    store_epoch: Epoch,
+    store_vec: Set<Doc>,
+    store_fwd: Set<Epoch>,
+    // Disk vector files: vectors.<k>.f32 present on disk.
+    files: Set<Epoch>,
+
+    // Concurrent actors.
+    comp: Map<Compactor, CompPc>,
+    rdr: Map<Reader, ReaderPc>,
+}
+
+fn has_fwd_chain(fwd: Set<Epoch>, since: Epoch, target: Epoch) -> Bool {
+    all e: Epoch { (e >= since && e < target) ==> (e in fwd) }
+}
+
+// Whether a committed vrow pointing at epoch `v_epoch` resolves to a live vector
+// in a store snapshot `(s_epoch, s_vec, s_fwd)`.
+// Mirrors vectors.py:_layout():
+//   - If v_epoch == s_epoch: direct row lookup (valid iff d in s_vec).
+//   - If v_epoch < s_epoch and full fwd chain exists: moved row lookup (valid iff d in s_vec).
+//   - Otherwise (fwd map deleted, or row mapped to -1): falls back to _rows_by_key if enabled.
+fn resolves_doc(
+    d: Doc,
+    v_epoch: Epoch,
+    s_epoch: Epoch,
+    s_vec: Set<Doc>,
+    s_fwd: Set<Epoch>,
+) -> Bool {
+    if !(d in s_vec) {
+        false
+    } else if v_epoch == s_epoch {
+        true
+    } else if v_epoch < s_epoch && has_fwd_chain(s_fwd, v_epoch, s_epoch) {
+        true
+    } else {
+        FALLBACK_BY_KEY
+    }
+}
+
+fn any_doc_lost(
+    snap_vrows: Map<Doc, Option<Epoch>>,
+    s_epoch: Epoch,
+    s_vec: Set<Doc>,
+    s_fwd: Set<Epoch>,
+) -> Bool {
+    any d: Doc {
+        match snap_vrows[d] {
+            None => false,
+            Some(ve) => !resolves_doc(d, ve, s_epoch, s_vec, s_fwd),
+        }
+    }
+}
+
+fn has_any_vrow(vrows: Map<Doc, Option<Epoch>>) -> Bool {
+    any d: Doc { vrows[d] != None }
+}
+
+fn oldest_vrow_epoch(vrows: Map<Doc, Option<Epoch>>, fallback: Epoch) -> Epoch {
+    let epochs: Set<Epoch> = { e for e: Epoch if any d: Doc { vrows[d] == Some(e) } };
+    if epochs == {} { fallback } else { epochs.min() }
+}
+
+impl State {
+    action init() -> State {
+        // Start with all docs present and vectored at epoch 0 (with vectors.0.f32 on disk),
+        // matching a populated store ready for concurrent deletes, re-embeds, compactions, and reads.
+        let all_docs: Set<Doc> = { d for d: Doc };
+        State {
+            ix_docs: all_docs,
+            ix_vrows: { d -> Some(0) for d: Doc },
+            tx_doc: None,
+            tx_vrow_epoch: None,
+            embed_doc: None,
+            embed_epoch: None,
+            store_epoch: 0,
+            store_vec: all_docs,
+            store_fwd: {},
+            files: {0},
+            comp: { c -> CompIdle for c: Compactor },
+            rdr: { r -> RIdle for r: Reader },
+        }
+    }
+
+    // --- Writer actions on app.db + space.sqlite -----------------------------------------
+
+    // Delete a committed doc from app.db and commit (its vector becomes orphan in store).
+    action writer_delete(self, d: Doc) -> State {
+        require self.tx_doc == None && self.embed_doc == None;
+        require d in self.ix_docs;
+        Self {
+            ..self,
+            ix_docs: self.ix_docs - {d},
+            ix_vrows: self.ix_vrows.update(d, None),
+        }
+    }
+
+    // Two-phase safe write: commit put(d) to app.db (unvectored), then embed_missing()
+    // runs store.add(d) + _rows_for() (committed to space.sqlite) and later commits vrows(d).
+    action writer_put_committed(self, d: Doc) -> State {
+        require self.tx_doc == None && self.embed_doc == None;
+        require !(d in self.ix_docs);
+        Self {
+            ..self,
+            ix_docs: self.ix_docs | {d},
+            ix_vrows: self.ix_vrows.update(d, None),
+        }
+    }
+
+    action writer_embed_store_add(self, d: Doc) -> State {
+        require self.tx_doc == None && self.embed_doc == None;
+        require d in self.ix_docs && self.ix_vrows[d] == None;
+        Self {
+            ..self,
+            embed_doc: Some(d),
+            embed_epoch: Some(self.store_epoch),
+            store_vec: self.store_vec | {d},
+            files: self.files | {self.store_epoch},
+        }
+    }
+
+    action writer_embed_commit_vrow(self) -> State {
+        require let Some(d) = self.embed_doc;
+        require let Some(ve) = self.embed_epoch;
+        Self {
+            ..self,
+            ix_vrows: self.ix_vrows.update(d, Some(ve)),
+            embed_doc: None,
+            embed_epoch: None,
+        }
+    }
+
+    // Split put+embed_missing into uncommitted begin + commit (enabled only when
+    // ALLOW_UNCOMMITTED_COMPACT is true) to probe compact() racing an open index transaction.
+    action writer_begin_uncommitted_embed(self, d: Doc) -> State {
+        require ALLOW_UNCOMMITTED_COMPACT;
+        require self.tx_doc == None && self.embed_doc == None;
+        require !(d in self.ix_docs);
+        Self {
+            ..self,
+            tx_doc: Some(d),
+            tx_vrow_epoch: Some(self.store_epoch),
+            store_vec: self.store_vec | {d},
+            files: self.files | {self.store_epoch},
+        }
+    }
+
+    action writer_commit_uncommitted_embed(self) -> State {
+        require ALLOW_UNCOMMITTED_COMPACT;
+        require let Some(d) = self.tx_doc;
+        require let Some(ve) = self.tx_vrow_epoch;
+        Self {
+            ..self,
+            ix_docs: self.ix_docs | {d},
+            ix_vrows: self.ix_vrows.update(d, Some(ve)),
+            tx_doc: None,
+            tx_vrow_epoch: None,
+        }
+    }
+
+    // Remap committed docs' searchidx_vrows to current store_epoch (embed_missing on stale epoch).
+    action writer_remap(self) -> State {
+        require self.tx_doc == None && self.embed_doc == None;
+        require any d in self.ix_docs { self.ix_vrows[d] != Some(self.store_epoch) && d in self.store_vec };
+        let vrows2: Map<Doc, Option<Epoch>> = {
+            d -> if d in self.ix_docs && d in self.store_vec { Some(self.store_epoch) } else { self.ix_vrows[d] }
+            for d: Doc
+        };
+        Self { ..self, ix_vrows: vrows2 }
+    }
+
+    // --- Compactor actions (store.py:compact) --------------------------------------------
+
+    // Phase 1 (under BEGIN IMMEDIATE on space.sqlite): prune old fwd, write vectors.<e+1>.f32,
+    // drop orphan vectors, record fwd[e], bump store_epoch, COMMIT (releasing write lock).
+    action compact_commit(self, c: Compactor) -> State {
+        require self.comp[c] == CompIdle;
+        require self.store_epoch < MAX_EPOCH;
+        let keep: Set<Doc> = self.ix_docs;
+        let kept: Set<Doc> = self.store_vec & keep;
+        let oldest: Epoch = oldest_vrow_epoch(self.ix_vrows, self.store_epoch);
+        let cutoff: Epoch = if oldest < self.store_epoch { oldest } else { self.store_epoch };
+        let pruned_fwd: Set<Epoch> = { e for e in self.store_fwd if e >= cutoff };
+        require kept != self.store_vec;
+        let old_e: Epoch = self.store_epoch;
+        let new_e: Epoch = old_e + 1;
+        Self {
+            ..self,
+            store_epoch: new_e,
+            store_vec: kept,
+            store_fwd: pruned_fwd | {old_e},
+            files: self.files | {new_e},
+            comp: self.comp.update(c, CompCleanup { old_epoch: old_e, new_epoch: new_e }),
+        }
+    }
+
+    // No-op compact (len(kept) == rows): still prunes obsolete fwd maps and commits (store.py:356-361).
+    action compact_prune_fwd(self, c: Compactor) -> State {
+        require self.comp[c] == CompIdle;
+        let keep: Set<Doc> = self.ix_docs;
+        let kept: Set<Doc> = self.store_vec & keep;
+        require kept == self.store_vec;
+        let oldest: Epoch = oldest_vrow_epoch(self.ix_vrows, self.store_epoch);
+        let cutoff: Epoch = if oldest < self.store_epoch { oldest } else { self.store_epoch };
+        let pruned_fwd: Set<Epoch> = { e for e in self.store_fwd if e >= cutoff };
+        require pruned_fwd != self.store_fwd;
+        Self { ..self, store_fwd: pruned_fwd }
+    }
+
+    // Phase 2 (after COMMIT, no lock held): delete superseded vector files (store.py:386-389).
+    action compact_cleanup(self, c: Compactor) -> State {
+        require let CompCleanup { old_epoch, new_epoch } = self.comp[c];
+        let files2: Set<Epoch> = if SAFE_CLEANUP {
+            { f for f in self.files if f > old_epoch }
+        } else {
+            // Pre-204abff bug: deleted every vector file except its own new_epoch.
+            { f for f in self.files if f == new_epoch }
+        };
+        Self {
+            ..self,
+            files: files2,
+            comp: self.comp.update(c, CompIdle),
+        }
+    }
+
+    // --- Reader actions (vectors.py:resolved + _layout + store.py:_pin) ------------------
+
+    // Step 1: before = store._epoch() (vectors.py:82).
+    action reader_start(self, r: Reader) -> State {
+        require self.rdr[r] == RIdle;
+        Self {
+            ..self,
+            rdr: self.rdr.update(r, RReadEpoch { attempt: 1, before: self.store_epoch }),
+        }
+    }
+
+    // Step 2: reading(index.conn) pins app.db snapshot and reads searchidx_vrows (vectors.py:83, 102).
+    action reader_pin_index(self, r: Reader) -> State {
+        require let RReadEpoch { attempt, before } = self.rdr[r];
+        Self {
+            ..self,
+            rdr: self.rdr.update(
+                r,
+                RPinnedIndex { attempt, before, snap_vrows: self.ix_vrows },
+            ),
+        }
+    }
+
+    // Step 3a: store._pin() begins read tx on space.sqlite and reads meta/vec/fwd (store.py:158-163).
+    action reader_pin_store_meta(self, r: Reader) -> State {
+        require let RPinnedIndex { attempt, before, snap_vrows } = self.rdr[r];
+        Self {
+            ..self,
+            rdr: self.rdr.update(
+                r,
+                RPinningStore {
+                    attempt,
+                    before,
+                    snap_vrows,
+                    pin_attempt: 1,
+                    meta_epoch: self.store_epoch,
+                    meta_vec: self.store_vec,
+                    meta_fwd: self.store_fwd,
+                },
+            ),
+        }
+    }
+
+    // Step 3b: store._pin() opens vectors.<meta_epoch>.f32 (or returns early if rows == 0),
+    // then _layout() resolves vrows and resolved() decides whether to return or retry.
+    action reader_open_and_resolve(self, r: Reader) -> State {
+        require let RPinningStore {
+            attempt,
+            before,
+            snap_vrows,
+            pin_attempt,
+            meta_epoch,
+            meta_vec,
+            meta_fwd,
+        } = self.rdr[r];
+        if meta_vec != {} && !(meta_epoch in self.files) {
+            // FileNotFoundError: rollback and retry _pin(), or raise CompactionContention.
+            if pin_attempt < MAX_PIN {
+                Self {
+                    ..self,
+                    rdr: self.rdr.update(
+                        r,
+                        RPinningStore {
+                            attempt,
+                            before,
+                            snap_vrows,
+                            pin_attempt: pin_attempt + 1,
+                            meta_epoch: self.store_epoch,
+                            meta_vec: self.store_vec,
+                            meta_fwd: self.store_fwd,
+                        },
+                    ),
+                }
+            } else {
+                Self { ..self, rdr: self.rdr.update(r, RContention) }
+            }
+        } else {
+            // Either meta_vec == {} (at.snap is None -> every vrow doc is lost) or file opened.
+            let lost: Bool = if meta_vec == {} {
+                has_any_vrow(snap_vrows)
+            } else {
+                any_doc_lost(snap_vrows, meta_epoch, meta_vec, meta_fwd)
+            };
+            if RETRY_ON_LOST && lost && meta_epoch != before {
+                if attempt < MAX_ATTEMPTS {
+                    Self {
+                        ..self,
+                        rdr: self.rdr.update(r, RReadEpoch { attempt: attempt + 1, before: self.store_epoch }),
+                    }
+                } else {
+                    Self { ..self, rdr: self.rdr.update(r, RContention) }
+                }
+            } else {
+                Self { ..self, rdr: self.rdr.update(r, RDone { lost }) }
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any d: Doc {
+                any {
+                    self.writer_delete(d),
+                    self.writer_put_committed(d),
+                    self.writer_embed_store_add(d),
+                    self.writer_begin_uncommitted_embed(d),
+                }
+            },
+            self.writer_embed_commit_vrow(),
+            self.writer_commit_uncommitted_embed(),
+            self.writer_remap(),
+            any c: Compactor {
+                any {
+                    self.compact_commit(c),
+                    self.compact_prune_fwd(c),
+                    self.compact_cleanup(c),
+                }
+            },
+            any r: Reader {
+                any {
+                    self.reader_start(r),
+                    self.reader_pin_index(r),
+                    self.reader_pin_store_meta(r),
+                    self.reader_open_and_resolve(r),
+                }
+            },
+        }
+    }
+
+    // --- Safety Invariants ---------------------------------------------------------------
+
+    // 1. Whenever space.sqlite commits rows > 0 at store_epoch, vectors.<store_epoch>.f32
+    //    must still exist on disk (no concurrent compactor may delete the live epoch's file).
+    fn live_file_exists(self) -> Bool {
+        self.store_vec != {} ==> (self.store_epoch in self.files)
+    }
+
+    // 2. A completed read outside a caller's transaction must never silently lose vectors
+    //    that belonged to its pinned index snapshot (it must either resolve all of them
+    //    or raise CompactionContention).
+    fn no_silent_vector_loss(self) -> Bool {
+        all r: Reader {
+            match self.rdr[r] {
+                RDone { lost } => !lost,
+                _ => true,
+            }
+        }
+    }
+
+    // 3. When at most one compaction can occur (MAX_EPOCH == 1, MAX_ATTEMPTS >= 2, MAX_PIN >= 2),
+    //    a reader must never spuriously exhaust retries into CompactionContention.
+    fn no_spurious_contention(self) -> Bool {
+        all r: Reader { self.rdr[r] != RContention }
+    }
+}
+
+// Current ftsvec protocol: both safety invariants hold across every reachable interleaving,
+// including split put -> embed_missing(store.add) -> compact -> commit_vrow races.
+model fixed {
+    type Doc = {d0, d1, d2};
+    type Compactor = {c1, c2};
+    type Reader = {r1};
+    const MAX_EPOCH = 2;
+    const MAX_ATTEMPTS = 2;
+    const MAX_PIN = 2;
+    const SAFE_CLEANUP = true;
+    const RETRY_ON_LOST = true;
+    const FALLBACK_BY_KEY = true;
+    const ALLOW_UNCOMMITTED_COMPACT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::live_file_exists, State::no_silent_vector_loss];
+    symmetry = [Doc, Compactor];
+    deadlock = false;
+}
+
+// Bounded-retry guarantee: a single compaction can never force a reader into CompactionContention.
+model single_compact_no_contention {
+    ..fixed;
+    const MAX_EPOCH = 1;
+    invariants = [State::live_file_exists, State::no_silent_vector_loss, State::no_spurious_contention];
+}
+
+// Regression 1 (204abff): cleanup deletes every file != new_epoch -> second compactor's live file vanishes.
+model bug_cleanup {
+    ..fixed;
+    const SAFE_CLEANUP = false;
+    expect = invariant(State::live_file_exists);
+}
+
+// Regression 2 (3a8c230): resolved() does not retry when a compaction overtakes its index snapshot.
+model bug_no_retry {
+    ..fixed;
+    const RETRY_ON_LOST = false;
+    expect = invariant(State::no_silent_vector_loss);
+}
+
+// Regression 3 (37444e2): _layout() does not fall back to _rows_by_key after a move map is pruned.
+model bug_no_key_fallback {
+    ..fixed;
+    const FALLBACK_BY_KEY = false;
+    expect = invariant(State::no_silent_vector_loss);
+}
+
+// Premise boundary (store.py:336-338): compact() running while another writer holds an uncommitted
+// index transaction drops the uncommitted vector and causes a subsequent reader to see silent loss.
+model probe_uncommitted_compact {
+    ..fixed;
+    const ALLOW_UNCOMMITTED_COMPACT = true;
+    expect = invariant(State::no_silent_vector_loss);
+}
