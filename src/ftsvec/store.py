@@ -381,8 +381,11 @@ class VectorStore:
             )
             conn.execute("COMMIT")
             del old
+            # The write lock went with COMMIT, so another process may already have compacted
+            # again and committed a newer file: only the files this compaction superseded go.
             for stale in self.dir.glob("vectors.*.f32"):
-                if stale != new_path:
+                number = stale.name.split(".")[1]
+                if number.isdigit() and int(number) <= epoch:
                     stale.unlink(missing_ok=True)
             return rows - len(kept)
         finally:

@@ -180,6 +180,20 @@ def test_compact_needs_every_holder(tmp_path: Path, embedder: StubEmbedder) -> N
     assert search(two, "meadow", store=store)[1].unvectored == 0
 
 
+def test_compact_leaves_a_newer_vector_file_alone(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """Cleanup runs after COMMIT, outside the write lock, so another process's compaction may
+    already have committed a newer file by then. Only the files this compaction superseded go."""
+    one, two, store = _two_indexes(tmp_path, embedder)
+    put_text(one, "b", ["one rewritten, harbour lights"])
+    one.embed_missing(store)
+    epoch = max(int(p.name.split(".")[1]) for p in store.dir.glob("vectors.*.f32"))
+    later = store._path(epoch + 2)
+    later.write_bytes(b"a later compaction's file")
+    assert store.compact(one, two) == 1
+    assert later.exists()
+    assert store._path(epoch + 1).exists() and not store._path(epoch).exists()
+
+
 def test_a_rolled_back_index_stays_registered_until_forgotten(tmp_path: Path, embedder: StubEmbedder) -> None:
     """embed_missing registers its index before paying for a vector, and that commits in the store
     whatever the caller's transaction does. A rolled-back (or dropped) index so stays a holder:

@@ -17,6 +17,9 @@
 
 ### Fixed
 
+- `compact` removes only the vector files it superseded. Its cleanup runs after
+  the commit, and used to delete every other file, including one a second
+  process's later compaction had just committed, leaving the store unusable.
 - Narrow scores never rise along a list, even after deepening.
 - `search`, `doc_vectors`, `match_units` and `matches` read one snapshot, so a
   writer committing mid-read can no longer tear them (a torn `matches` could
