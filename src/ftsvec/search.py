@@ -237,7 +237,7 @@ def search(
 
     ``store=None`` searches by keyword only. ``scope=None`` is every doc; an empty
     scope is no doc. Only ``EmbedderUnavailable`` degrades a hybrid search to keyword.
-    A search that compactions keep overtaking raises ``RuntimeError`` (see ``resolved``).
+    A search that compactions keep overtaking raises ``CompactionContention`` (see ``resolved``).
     """
     if n < 1:
         raise ValueError("n must be at least 1")

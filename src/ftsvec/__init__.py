@@ -7,12 +7,24 @@ from ftsvec.index import Index, SchemaMismatch, drop
 from ftsvec.query import parse_query
 from ftsvec.search import match_units, matches, search
 from ftsvec.store import VectorStore
-from ftsvec.types import Chunk, Coverage, Embedder, EmbedderUnavailable, Fusion, Hit, Remainder, Role, Unit
+from ftsvec.types import (
+    Chunk,
+    CompactionContention,
+    Coverage,
+    Embedder,
+    EmbedderUnavailable,
+    Fusion,
+    Hit,
+    Remainder,
+    Role,
+    Unit,
+)
 from ftsvec.vectors import DocVectors, doc_vectors
 from ftsvec.window import window
 
 __all__ = [
     "Chunk",
+    "CompactionContention",
     "Coverage",
     "DocVectors",
     "Embedder",

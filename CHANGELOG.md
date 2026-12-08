@@ -8,6 +8,8 @@
   by vector, for status checks that must neither write nor embed.
 - `Hit.cosine`: the hit's chunk's cosine to the query when the doc was found by
   vector. A host's similarity threshold reads it; `score` is list-local.
+- `CompactionContention`: public exception raised when compactions keep
+  overtaking a read across all retry attempts (replaces plain `RuntimeError`).
 
 ### Changed
 
@@ -61,8 +63,8 @@
   key.
 - A read overtaken by a compaction that drops vectors its snapshot still refers
   to (those of a doc deleted since) starts again on fresh snapshots, rather than
-  show that doc without vectors. It raises `RuntimeError` if compactions keep
-  overtaking it.
+  show that doc without vectors. It raises `CompactionContention` if compactions
+  keep overtaking it.
 
 ## [0.1.0] - unreleased
 

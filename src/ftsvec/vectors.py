@@ -20,7 +20,7 @@ import numpy as np
 
 from ftsvec.index import reading
 from ftsvec.rank import _top_k
-from ftsvec.types import Coverage
+from ftsvec.types import CompactionContention, Coverage
 
 if TYPE_CHECKING:
     from ftsvec.index import Index
@@ -74,7 +74,7 @@ def resolved(index: Index, store: VectorStore) -> Iterator[tuple[Snapshot, Layou
     is deleted (``_layout``). Rows it dropped belonged to docs deleted or changed since the
     snapshot was pinned, which no commit ever showed without vectors: when the store's epoch
     moved after the pin and some doc's vectors are gone, the read starts again on fresh
-    snapshots, and raises RuntimeError if compactions keep overtaking it. A read inside the
+    snapshots, and raises ``CompactionContention`` if compactions keep overtaking it. A read inside the
     caller's transaction cannot start again; there, as for an index whose holder was forgotten
     before a compaction, a doc whose vectors are gone counts as unvectored.
     """
@@ -85,7 +85,7 @@ def resolved(index: Index, store: VectorStore) -> Iterator[tuple[Snapshot, Layou
             if not (lost and began and epoch != before):
                 yield got
                 return
-    raise RuntimeError(
+    raise CompactionContention(
         f"{store.dir}: compactions keep dropping vectors this read's index snapshot holds before it can"
         " read them; is a compaction looping?"
     )

@@ -52,7 +52,7 @@ runs its demo, and `tests/test_example_stream_archiver.py` runs it end to end.
 | `parse_query(q)` → `str \| None` | The query grammar. `None` means there is no word, so it doubles as the empty-query guard. |
 | `doc_vectors(index, store, docs=None, *, kinds=None)` → `DocVectors` | Per-doc unit-norm mean vectors and each doc's chunk count. |
 | `window(units, *, target=256, max=384, overlap=25)` → `list[Chunk]` | A chunking helper. It is not policy. |
-| `Unit`, `Chunk`, `Hit`, `Remainder`, `Coverage`, `Embedder`, `EmbedderUnavailable`, `Role`, `Fusion`, `SchemaMismatch` | Value types and errors. |
+| `Unit`, `Chunk`, `Hit`, `Remainder`, `Coverage`, `Embedder`, `EmbedderUnavailable`, `CompactionContention`, `Role`, `Fusion`, `SchemaMismatch` | Value types and errors. |
 
 `Embedder` is a protocol: an `identity` string plus `embed(texts, role)`, which
 returns a float32 array. The library ships no embedder; a consumer writes a small
@@ -162,7 +162,7 @@ Each of these is held by a test in `tests/`.
   - A compaction that dropped vectors the snapshot still refers to (those of a
     doc deleted or changed since the snapshot was taken) leaves the snapshot
     unresolvable. The read starts again on fresh snapshots, and raises
-    `RuntimeError` if compactions keep overtaking it.
+    `CompactionContention` if compactions keep overtaking it.
   - A read inside the caller's transaction keeps the caller's snapshot and cannot
     start again. There such a doc counts as unvectored, as it does in an index
     whose holder was forgotten before a compaction.

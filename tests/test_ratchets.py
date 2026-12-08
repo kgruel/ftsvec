@@ -173,6 +173,7 @@ def test_search_knobs() -> None:
 def test_public_surface() -> None:
     assert set(ftsvec.__all__) == {
         "Chunk",
+        "CompactionContention",
         "Coverage",
         "DocVectors",
         "Embedder",

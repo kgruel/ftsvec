@@ -37,6 +37,10 @@ class EmbedderUnavailable(Exception):
     """
 
 
+class CompactionContention(Exception):
+    """Compactions kept overtaking a read before it could resolve its snapshot."""
+
+
 @dataclass(frozen=True, slots=True)
 class Unit:
     """A keyword-indexed piece of a document. Several units of one doc may share an anchor."""

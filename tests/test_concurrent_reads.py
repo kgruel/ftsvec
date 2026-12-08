@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ftsvec import Index, Remainder, VectorStore, doc_vectors, match_units, matches, search
+from ftsvec import CompactionContention, Index, Remainder, VectorStore, doc_vectors, match_units, matches, search
 
 from .conftest import DIM, StubEmbedder, put_text
 
@@ -256,14 +256,28 @@ def _overtaking(path: Path, store: VectorStore) -> Callable[[str], None]:
 
 def test_a_read_overtaken_on_every_attempt_raises(tmp_path: Path) -> None:
     """When compactions keep dropping vectors of the read's snapshot before it can read the store,
-    the read starts again a few times and then raises, rather than return those docs as
-    unvectored or fall back to keyword search."""
+    the read starts again a few times and then raises CompactionContention, rather than return
+    those docs as unvectored or fall back to keyword search."""
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ix = Index(conn)
     conn.set_trace_callback(_overtaking(path, store))
-    with pytest.raises(RuntimeError, match="compactions keep dropping vectors"):
+    with pytest.raises(CompactionContention, match="compactions keep dropping vectors"):
         search(ix, "beacon", n=8, store=store)
+
+
+def test_store_pin_exhausted_by_moving_vector_files_raises_compaction_contention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When compactions move the vectors file away on every pin attempt, _pin raises CompactionContention."""
+    path, store = _build(tmp_path / "db")
+    monkeypatch.setattr(store, "_path", lambda epoch: tmp_path / f"missing.{epoch}.f32")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        with pytest.raises(CompactionContention, match="vectors file keeps moving"):
+            search(Index(conn), "beacon", n=8, store=store)
+    finally:
+        conn.close()
 
 
 def test_a_read_in_the_callers_transaction_never_starts_again(tmp_path: Path) -> None:

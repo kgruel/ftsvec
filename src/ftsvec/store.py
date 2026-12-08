@@ -32,7 +32,7 @@ from urllib.parse import quote
 import numpy as np
 
 from ftsvec.keys import chunk_key, space_id
-from ftsvec.types import Embedder
+from ftsvec.types import CompactionContention, Embedder
 
 if TYPE_CHECKING:
     from ftsvec.index import Index
@@ -170,7 +170,7 @@ class VectorStore:
                 conn.execute("ROLLBACK")  # a compaction replaced the file after the meta was read
                 continue
             return Pinned(conn, epoch, Snapshot(epoch=epoch, dim=dim, matrix=matrix))
-        raise RuntimeError(f"{self.dir}: vectors file keeps moving; is a compaction looping?")
+        raise CompactionContention(f"{self.dir}: vectors file keeps moving; is a compaction looping?")
 
     def _snapshot(self) -> Snapshot | None:
         """The committed rows, or None when the space has none. Never writes."""
