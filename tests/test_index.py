@@ -63,6 +63,33 @@ def test_generation_is_a_cheap_fingerprint(ix: Index) -> None:
     assert g0 < g1 < ix.generation
 
 
+def test_generation_moves_on_a_chunk_only_change(ix: Index) -> None:
+    """A chunker change re-puts the same units with other chunks: the atlas must see it."""
+    units = [Unit("a", "x")]
+    ix.put("d", units, [Chunk("x", ("a",))])
+    g = ix.generation
+    ix.put("d", units, [Chunk("x", ("a",)), Chunk("y", ("a",))])
+    assert ix.generation > g
+    g = ix.generation
+    ix.put("d", units, [Chunk("x", ("a",), "exchange"), Chunk("y", ("a",))])  # only a kind changed
+    assert ix.generation > g
+
+
+def test_reput_changing_only_chunk_anchors_or_kind_is_written(tmp_path: Path) -> None:
+    """Same chunk texts with new anchors or kind: Hit.anchors and Hit.kind must follow (siftd's
+    enrichments read the anchors)."""
+    store = VectorStore(tmp_path / "v", StubEmbedder())
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    units = [Unit("a", "beacon"), Unit("b", "x")]
+    ix.put("d", units, [Chunk("beacon x", ("a",), "old")])
+    ix.embed_missing(store)
+    ix.put("d", units, [Chunk("beacon x", ("a", "b"), "exchange")])
+    ix.embed_missing(store)
+    for fusion in ("narrow", "rrf"):
+        (hit,), _rem = search(ix, "beacon", n=1, store=store, fusion=fusion)
+        assert (hit.anchors, hit.kind) == (("a", "b"), "exchange")
+
+
 def test_units_may_share_an_anchor(ix: Index) -> None:
     """Review fix 4: one response holds thinking and text blocks under one event id."""
     units = [Unit("e1", "thinking about lanterns"), Unit("e1", "lanterns are lit"), Unit("e2", "next")]

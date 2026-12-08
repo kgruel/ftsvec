@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ftsvec import Index, VectorStore, search
+from ftsvec import Chunk, Index, Unit, VectorStore, search
 from ftsvec.keys import chunk_key, space_id
 from ftsvec.store import HEADER, MAGIC
 
@@ -152,6 +152,32 @@ def test_compact_needs_every_holder(tmp_path: Path, embedder: StubEmbedder) -> N
     calls = embedder.calls
     assert two.embed_missing(store).embedded == 1 and embedder.calls == calls + 1
     assert search(two, "meadow", store=store)[1].unvectored == 0
+
+
+def test_doc_that_lost_some_rows_is_unvectored(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """d shares one text with index one and has one of its own. Once two is forgotten, compaction
+    keeps the shared row and drops the other: d is half mapped, and a doc is vectored whole or not
+    at all, so search reaches it by keyword only until embed_missing maps it again."""
+    store = VectorStore(tmp_path / "v", embedder)
+    one = Index.ensure_schema(sqlite3.connect(tmp_path / "one.db"))
+    two = Index.ensure_schema(sqlite3.connect(tmp_path / "two.db"))
+    one.put("a", [Unit("u", "shared text")], [Chunk("shared text", ("u",))])
+    two.put(
+        "d",
+        [Unit("u", "shared text"), Unit("w", "only two text")],
+        [Chunk("shared text", ("u",)), Chunk("only two text", ("w",))],
+    )
+    for ix in (one, two):
+        ix.embed_missing(store)
+        ix.conn.commit()
+    store.forget(two.holder or "")
+    assert store.compact(one) == 1
+    hits, rem = search(two, "only two", n=5, store=store)
+    assert (rem.engine, rem.reason, rem.unvectored) == ("keyword", "no-vectors", 1)
+    assert [(h.doc, h.via) for h in hits] == [("d", {"keyword"})]
+    assert two.embed_missing(store).embedded == 1
+    rem = search(two, "only two", n=5, store=store)[1]
+    assert (rem.engine, rem.reason, rem.unvectored) == ("hybrid", None, 0)
 
 
 def test_compaction_never_blinds_a_read_only_index(tmp_path: Path, embedder: StubEmbedder) -> None:

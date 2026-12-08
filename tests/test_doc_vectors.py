@@ -53,3 +53,32 @@ def test_empty_store(tmp_path: Path) -> None:
     ix = Index.ensure_schema(sqlite3.connect(":memory:"))
     dv = doc_vectors(ix, VectorStore(tmp_path / "v", StubEmbedder()))
     assert dv.ids == [] and dv.vectors.shape[0] == 0
+
+
+def test_means_across_blocks(tmp_path: Path, monkeypatch) -> None:
+    """doc_vectors averages _MEAN_BLOCK (1,024) docs at a time, and each later block rebases
+    its row offsets. The frozen corpus (834 docs) never reaches a second block; the homelab's
+    21k docs do. A block of 4 puts eleven docs in three blocks."""
+    from ftsvec import vectors
+
+    monkeypatch.setattr(vectors, "_MEAN_BLOCK", 4)
+    embedder = StubEmbedder()
+    store = VectorStore(tmp_path / "v", embedder)
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    chunks = {
+        f"d{i:02d}": [
+            Chunk(f"doc {i} chunk {j} words", ("a",), "exchange" if (i + j) % 3 else "tool") for j in range(1 + i % 3)
+        ]
+        for i in range(11)
+    }
+    for doc, cs in chunks.items():
+        ix.put(doc, [Unit("a", "x")], cs)
+    ix.embed_missing(store)
+    for kinds in (None, {"exchange"}):
+        dv = doc_vectors(ix, store, kinds=kinds)
+        assert dv.ids == sorted(chunks)
+        for doc, vector, count in zip(*dv, strict=True):
+            typed = [c for c in chunks[doc] if kinds is None or c.kind in kinds] or chunks[doc]
+            want = _unit(sum(_unit(embedder.vector(c.text)) for c in typed))
+            np.testing.assert_allclose(vector, want, rtol=1e-5, atol=1e-6, err_msg=doc)
+            assert count == len(chunks[doc])

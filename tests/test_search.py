@@ -297,3 +297,94 @@ def test_rrf_lists_are_at_least_three_n_deep(tmp_path: Path) -> None:
     hits, _rem = search(ix, "beacon", n=150, store=store, fusion="rrf")
     by_doc = {h.doc: h for h in hits}
     assert by_doc["v300"].via == {"vector", "keyword"}  # vector rank 301 is inside the list
+
+
+# --- Mutation survivors: behaviour no test pinned ----------------------------------------
+
+
+def test_keyword_recall_pages_past_a_doc_that_fills_the_first_page(tmp_path: Path) -> None:
+    """Doc recall pages unit hits, as siftd's does (fts.py:647). One doc with more matching units
+    than the first page must not hide the others, keyword-only or in narrow's recall."""
+    ix, store, _e = _setup(tmp_path)
+    ix.put("a-big", [Unit(f"u{i}", "beacon beacon") for i in range(200)], [])  # 200 > both first pages
+    for i in range(15):
+        put_text(ix, f"b{i:02d}", ["beacon among many other words that dilute the term weight here"])
+    ix.embed_missing(store)
+    hits, _rem = search(ix, "beacon", n=10)
+    assert [h.doc for h in hits] == ["a-big"] + [f"b{i:02d}" for i in range(9)]
+    hits, rem = search(ix, "beacon", n=10, store=store)
+    assert len(hits) == 10 and rem.unvectored == 1  # a-big has no chunks
+    assert all(h.via == {"vector", "keyword"} and h.doc.startswith("b") for h in hits)
+
+
+def test_narrow_never_returns_more_than_n(tmp_path: Path) -> None:
+    """Unvectored recalled docs fill only the slots the vectored picks leave."""
+    ix, store, _e = _setup(tmp_path)
+    for i in range(3):
+        put_text(ix, f"v{i}", [f"beacon vectored {i}"])
+    ix.embed_missing(store)
+    for i in range(10):
+        put_text(ix, f"k{i}", [f"beacon keyword only {i}"])
+    hits, rem = search(ix, "beacon", n=5, store=store)
+    assert len(hits) == 5 and rem.unvectored == 10
+    assert [h.via for h in hits] == [{"vector", "keyword"}] * 3 + [{"keyword"}] * 2
+
+
+def test_rrf_deepens_when_only_the_keyword_list_is_full(tmp_path: Path) -> None:
+    """Three docs' 450 units fill the 300-deep keyword list, and the vector list holds three
+    chunks: the fusion has six docs. The keyword list can still deepen, so it must."""
+    ix, store, _e = _setup(tmp_path)
+    for d in range(3):
+        ix.put(f"big{d}", [Unit(f"u{i}", "beacon beacon") for i in range(150)], [])
+    for d in range(12):
+        ix.put(f"s{d:02d}", [Unit("u", "beacon among many other words that dilute the weight here")], [])
+    for d in range(3):
+        ix.put(f"v{d}", [Unit("u", f"vectored {d}")], [Chunk(f"vectored {d}", ("u",))])
+    ix.embed_missing(store)
+    hits, _rem = search(ix, "beacon", n=10, store=store, fusion="rrf")
+    assert len(hits) == 10
+    assert {h.doc for h in hits} >= {"big0", "big1", "big2", "v0", "v1", "v2", "s00"}
+
+
+def test_rrf_chunk_stands_for_its_doc_over_an_entrant_at_equal_score(tmp_path: Path) -> None:
+    """u1 matches but no chunk covers it, so it enters on its own at keyword rank 1; the chunk
+    sits at vector rank 1. Equal fused scores: the chunk stands for the doc."""
+    ix, store, _e = _setup(tmp_path)
+    ix.put("d", [Unit("u1", "a beacon"), Unit("u2", "x")], [Chunk("x", ("u2",), "exchange")])
+    ix.embed_missing(store)
+    (hit,), _rem = search(ix, "beacon", n=1, store=store, fusion="rrf")
+    assert (hit.via, hit.anchor, hit.anchors, hit.kind) == ({"vector"}, "u2", ("u2",), "exchange")
+
+
+def test_vector_only_hit_on_a_multi_anchor_chunk_takes_its_first_anchor(tmp_path: Path) -> None:
+    ix, store, embedder = _setup(tmp_path)
+    embedder.overrides["lanterns over water"] = embedder.vector("glow")
+    ix.put("d", [Unit("a", "lanterns"), Unit("b", "over water")], [Chunk("lanterns over water", ("a", "b"))])
+    ix.embed_missing(store)
+    for fusion in FUSIONS:
+        (hit,), _rem = search(ix, "glow", n=1, store=store, fusion=fusion)
+        assert (hit.via, hit.anchor, hit.anchors) == ({"vector"}, "a", ("a", "b"))
+
+
+def test_mmr_horizon_ends_after_want_selections() -> None:
+    """siftd's loop makes `want` selections, duplicates included; the next one takes only new docs.
+    Here a2 (a duplicate) is selection 2 of want=2. A third duplicate selection (a3) would raise
+    b1's penalty (they point the same way) and hand c1 the second slot."""
+    from ftsvec.rank import mmr
+
+    e = np.eye(4, dtype=np.float32)
+    vectors = np.stack([e[0], e[0], e[1], e[1], e[2]])  # a1 a2 a3 b1 c1
+    scores = np.array([0.9, 0.9, 0.9, 0.3, 0.29], dtype=np.float32)
+    docs = np.array(["A", "A", "A", "B", "C"])
+    picks, order = mmr(scores, vectors, docs, 2)
+    assert [docs[i] for i, _s in picks] == ["A", "B"] and order == [0, 1, 3]
+
+
+def test_top_k_ties_straddling_the_boundary_keep_the_lowest_rows() -> None:
+    """argpartition keeps arbitrary members of a tie group at the k-th value; _top_k keeps the
+    lowest row indices, so a gather and a full-matrix mask agree."""
+    from ftsvec.rank import _top_k
+
+    assert _top_k(np.zeros(1000, np.float32), 5).tolist() == [0, 1, 2, 3, 4]
+    scores = np.concatenate([np.full(500, 0.4), [0.9, 0.8], np.full(500, 0.4)]).astype(np.float32)
+    assert _top_k(scores, 5).tolist() == [500, 501, 0, 1, 2]
