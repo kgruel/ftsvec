@@ -322,6 +322,11 @@ def test_unvectored_is_exact(tmp_path: Path) -> None:
     hits, rem = search(ix, "alpha", n=10, store=store)
     assert rem.unvectored == 6 and len(hits) == 10
     assert search(ix, "alpha", scope={"d0", "d9"}, store=store)[1].unvectored == 1
+    calls = embedder.calls
+    with pytest.raises(ValueError, match="max_texts"):
+        ix.embed_missing(store, max_texts=-1)  # it sliced missing[:-1]: all but one text
+    assert embedder.calls == calls
+    assert ix.embed_missing(store, max_texts=0).embedded == 0 and embedder.calls == calls
 
 
 def test_only_embedder_unavailable_degrades(tmp_path: Path) -> None:

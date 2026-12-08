@@ -99,6 +99,8 @@ def vector_top(snap: Snapshot, lay: Layout, query: np.ndarray, k: int, among: np
 
 
 def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = None) -> Coverage:
+    if max_texts is not None and max_texts < 0:
+        raise ValueError(f"max_texts must be at least 0, got {max_texts}")
     conn = index.conn
     assert index.holder is not None
     store._register(index.holder)
