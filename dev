@@ -7,7 +7,9 @@
 #   test     the default suite (no siftd, no network); extra args go to pytest
 #   check    lint without fixing, then the default suite (CI equivalent)
 #   parity   the parity lane against a siftd checkout on the frozen snapshot;
-#            needs SIFTD_SRC and FROZEN (see tests/parity/README.md)
+#            needs SIFTD_SRC and FROZEN; builds siftd into .parity-venv
+#            (offline, not editable) unless SIFTD_PYTHON is set
+#            (see tests/parity/README.md)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -38,10 +40,20 @@ case "$cmd" in
     parity)
         : "${SIFTD_SRC:?set SIFTD_SRC to a siftd checkout}"
         : "${FROZEN:?set FROZEN to the frozen snapshot directory}"
+        if [[ -z "${SIFTD_PYTHON:-}" ]]; then
+            venv="${PARITY_VENV:-.parity-venv}"
+            if [[ ! -x "$venv/bin/python" ]]; then
+                uv venv --quiet --python "$PY" "$venv"
+                # A wheel built from the checkout: the checkout is only read.
+                uv pip install --quiet --offline --python "$venv/bin/python" "$SIFTD_SRC"
+            fi
+            SIFTD_PYTHON="$(cd "$venv" && pwd)/bin/python"
+            export SIFTD_PYTHON
+        fi
         run pytest -q -p no:xdist tests/parity "$@"
         ;;
     help|--help|-h)
-        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         echo "Unknown command: $cmd (try ./dev help)" >&2
