@@ -410,3 +410,32 @@ def test_top_k_ties_straddling_the_boundary_keep_the_lowest_rows() -> None:
     assert _top_k(np.zeros(1000, np.float32), 5).tolist() == [0, 1, 2, 3, 4]
     scores = np.concatenate([np.full(500, 0.4), [0.9, 0.8], np.full(500, 0.4)]).astype(np.float32)
     assert _top_k(scores, 5).tolist() == [500, 501, 0, 1, 2]
+
+
+def test_rrf_deepening_can_reorder_what_it_held(tmp_path: Path) -> None:
+    """The stated exception to "deepening only appends", which holds for narrow alone. RRF fuses
+    whole lists, so deeper lists add rank contributions to docs it already held: here doc_a's
+    keyword unit ranks past 300, so n=6 (which deepens to 1,200) lifts it above doc_b. Each list
+    is still the RRF fusion of its lists, and its scores still fall."""
+    ix, store, embedder = _setup(tmp_path)
+    e = np.eye(DIM, dtype=np.float32)
+    embedder.overrides["beacon"] = e[0]
+    embedder.overrides["doc_b text"] = e[0]
+    ix.put("doc_b", [Unit("b0", "unrelated text")], [Chunk("doc_b text", ("b0",))])
+    embedder.overrides["doc_a text"] = 0.999 * e[0] + 0.04 * e[1]
+    filler = " ".join(f"pad{i}" for i in range(400))
+    ix.put("doc_a", [Unit("a0", f"beacon {filler}")], [Chunk("doc_a text", ("a0",))])
+    for c in range(3):
+        chunks = [Chunk(f"crowd {c} {i}", (f"c{c}_{i}",)) for i in range(105)]
+        for i, ch in enumerate(chunks):
+            embedder.overrides[ch.text] = (0.95 - 0.0001 * (c * 105 + i)) * e[0] + 0.3 * e[1]
+        ix.put(f"crowd_{c}", [Unit(f"c{c}_{i}", "beacon") for i in range(105)], chunks)
+    embedder.overrides["doc_d text"] = 0.5 * e[0] + 0.8 * e[1]
+    ix.put("doc_d", [Unit("d0", "other")], [Chunk("doc_d text", ("d0",))])
+    ix.embed_missing(store)
+    five = search(ix, "beacon", n=5, store=store, fusion="rrf")[0]
+    six = search(ix, "beacon", n=6, store=store, fusion="rrf")[0]
+    assert [h.doc for h in five] == ["crowd_0", "doc_b", "doc_a", "crowd_1", "crowd_2"]
+    assert [h.doc for h in six] == ["crowd_0", "doc_a", "doc_b", "crowd_1", "crowd_2", "doc_d"]
+    for hits in (five, six):
+        assert [h.score for h in hits] == sorted((h.score for h in hits), reverse=True)

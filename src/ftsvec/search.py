@@ -302,7 +302,8 @@ def _rrf(conn, q, n, among, snap, lay, vec, vectored):
     """Reciprocal-rank fusion of the vector list and the (AND) keyword unit list.
 
     Each list is ``max(300, 3n)`` deep (siftd's pool, scaled with ``n``) and deepens
-    until the fusion holds ``n`` docs or both lists run out.
+    until the fusion holds ``n`` docs or both lists run out. A deeper fusion is a new
+    fusion: docs a shallower one held can reorder, unlike narrow's deepening.
     """
     match = grammar.parse_query(q)
     have = set(vectored.tolist())

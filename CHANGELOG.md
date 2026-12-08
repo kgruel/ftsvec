@@ -19,6 +19,8 @@
 - `VectorStore.compact` reads the holders and the indexes' text keys under the
   store's write lock, so a holder registering or a vector landing mid-compaction
   is no longer dropped. `forget` documents when a holder outlives its index.
+- The README's "deepening only ever appends" is scoped to narrow; RRF's
+  deepening may reorder the docs it held.
 
 ## [0.1.0] - unreleased
 

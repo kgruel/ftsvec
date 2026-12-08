@@ -144,9 +144,11 @@ Each of these is held by a test in `tests/`.
 - **Lists grow with n.**
   - Narrow recalls `max(40, n)` docs.
   - When a few long docs crowd narrow's pool, MMR continues on a deeper pool.
+    Narrow's deepening only ever appends.
   - RRF's lists are `max(300, 3n)` deep and deepen until the fusion holds `n`
-    docs.
-  - Deepening only ever appends.
+    docs. RRF's deepening may reorder the docs it held, because deeper lists add
+    rank contributions to them.
+  - Scores never rise along a list, whichever fusion made it.
 - **Laws.** These are property-tested with a stub embedder: irrelevance, filter
   monotonicity, degradation, determinism and cache transparency, content
   addressing, and a total grammar. Each stated exception has its own test.
