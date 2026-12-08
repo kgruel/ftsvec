@@ -119,7 +119,9 @@ directory per vector space under the caller's root.
   - `fwd`: for each compaction, where every row moved, as little-endian int32
     (-1 for a dropped row). A map is kept while some index still holds rows of
     its epoch or older; `embed_missing` moves an index to the current epoch, and
-    the next `compact` drops the maps nobody needs.
+    the next `compact` drops the maps nobody needs. A map is a shortcut, never the
+    only way to a row: a reader whose snapshot needs a dropped map finds those rows
+    by their text keys.
 - `vectors.<epoch>.f32` starts with a 48-byte header: the magic `VECST01\0`, the
   format and the dimension as uint32, the epoch as uint64, then padding. The rows
   follow, as unit-norm little-endian float32.
@@ -149,6 +151,13 @@ Each of these is held by a test in `tests/`.
 - **Reads never write.** `Index(conn)`, `search`, `matches`, `match_units` and
   `doc_vectors` never write, scope included. Store readers never write. Only a
   writer holding `BEGIN IMMEDIATE` drops a torn tail.
+- **A read is one snapshot, across both databases.** `search`, `doc_vectors`,
+  `coverage`, `matches` and `match_units` each pin one snapshot of the index (or
+  join the caller's transaction), and read the store after it in one
+  transaction. Readers in other processes may run while a writer puts, embeds
+  and compacts. A compaction landing between the two moves rows; the read finds
+  every row it moved, through the move map or, once that map is dropped, by text
+  key, so it never loses a vector the store still holds.
 - **The library never commits.** The caller owns the transaction.
 - **Determinism.** Ties break on `(doc id, chunk ord)`. Any history of puts and
   deletes that reaches the same docs gives the same tables and results, under any

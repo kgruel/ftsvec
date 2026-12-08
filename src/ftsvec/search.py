@@ -15,7 +15,7 @@ from ftsvec.index import Index, reading
 from ftsvec.rank import OR_BELOW, POOL, RECALL, mmr, rrf
 from ftsvec.store import VectorStore
 from ftsvec.types import EmbedderUnavailable, Fusion, Hit, Remainder, Via
-from ftsvec.vectors import layout, scope_ords, vector_top
+from ftsvec.vectors import resolved, scope_ords, vector_top
 
 _SNIPPET_TOKENS = 64
 #: Sentinel candidates for snippet(): C0 controls, then the private use areas. The
@@ -244,27 +244,29 @@ def search(
         raise ValueError(f"unknown fusion {fusion!r}")
     if not index.present:
         return [], Remainder("keyword", "no-store" if store is None else "no-vectors", 0, False)
-    with reading(index.conn):
-        return _search(index, q, n, scope, store, fusion)
+    if store is None:
+        with reading(index.conn):
+            return _search(index, q, n, scope, None, None, fusion)
+    with resolved(index, store) as vectors:
+        return _search(index, q, n, scope, store, vectors, fusion)
 
 
-def _search(index, q, n, scope, store, fusion) -> tuple[list[Hit], Remainder]:
-    """``search`` inside one index snapshot; the store snapshot is taken after it (see ``reading``)."""
+def _search(index, q, n, scope, store, vectors, fusion) -> tuple[list[Hit], Remainder]:
+    """``search`` inside one index snapshot, with ``vectors`` (the store's ``(snap, layout)``)
+    resolved against it (see ``resolved``)."""
     conn = index.conn
     among = scope_ords(conn, scope)
     in_scope = len(among) if among is not None else conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
 
     reason = "no-store" if store is None else None
-    snap = lay = vec = None
+    snap, lay = vectors if vectors is not None else (None, None)
+    vec = None
     if store is not None:
-        snap = store._snapshot()
-        lay = layout(index, store, snap) if snap is not None else None
-        if lay is None or len(lay.doc) == 0:
+        if snap is None or lay is None or len(lay.doc) == 0:
             reason = "no-vectors"
         elif in_scope == 0:  # the same empty list, without paying to embed a query nothing is ranked by
             return [], Remainder("hybrid", None, 0, fusion == "narrow" and _keyword_docs(conn, q, among, n)[2])
         else:
-            assert snap is not None
             try:
                 vec = _query_vector(store, q, snap.dim)
             except EmbedderUnavailable:

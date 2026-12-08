@@ -11,7 +11,10 @@ One directory per vector space under the caller's root, named by ``space_id``:
 
 Writers take ``BEGIN IMMEDIATE`` on ``space.sqlite`` before touching the file:
 they drop any uncommitted tail, append, fsync, then commit the new row count.
-Readers map only the committed rows and never write.
+Readers map only the committed rows and never write. A reader takes its rows, the
+move maps and the rows of text keys from one read transaction (``_pinned``), so all
+three describe the same commit. The move maps are a shortcut: a row whose map is
+gone is found by its text key, as content addressing always allows.
 """
 
 from __future__ import annotations
@@ -19,7 +22,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import struct
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -54,6 +58,44 @@ class Snapshot:
     epoch: int
     dim: int
     matrix: np.ndarray
+
+
+class Pinned:
+    """One read transaction on ``space.sqlite``: the epoch it saw, its committed rows (None when
+    there are none), and, from the same commit, the move maps and the rows of text keys."""
+
+    def __init__(self, conn: sqlite3.Connection, epoch: int, snap: Snapshot | None) -> None:
+        self._conn = conn
+        self.epoch = epoch
+        self.snap = snap
+
+    def forward(self, since: int) -> np.ndarray | None:
+        """Where rows of epoch ``since`` live at this epoch (-1 = dropped); None when a map on the
+        way was deleted (compact keeps only the maps the indexes it is given still need)."""
+        maps = self._conn.execute(
+            "SELECT map FROM fwd WHERE epoch >= ? AND epoch < ? ORDER BY epoch", (since, self.epoch)
+        ).fetchall()
+        if not maps or len(maps) != self.epoch - since:
+            return None
+        composed = np.frombuffer(maps[0][0], dtype="<i4").astype(np.int64)
+        for (blob,) in maps[1:]:
+            step = np.frombuffer(blob, dtype="<i4").astype(np.int64)
+            composed = np.where(composed >= 0, step[np.maximum(composed, 0)], -1)
+        return composed
+
+    def rows_for(self, keys: Iterable[bytes]) -> dict[bytes, int]:
+        """``{key: row}`` at this epoch for the keys the store holds."""
+        return _lookup(self._conn, keys)
+
+
+def _lookup(conn: sqlite3.Connection, keys: Iterable[bytes]) -> dict[bytes, int]:
+    keys = list(keys)
+    found: dict[bytes, int] = {}
+    for i in range(0, len(keys), _BATCH):
+        part = keys[i : i + _BATCH]
+        marks = ",".join("?" * len(part))
+        found.update(conn.execute(f"SELECT sha, row FROM vec WHERE sha IN ({marks})", part).fetchall())
+    return found
 
 
 def header(dim: int, epoch: int) -> bytes:
@@ -96,69 +138,56 @@ class VectorStore:
     def _path(self, epoch: int) -> Path:
         return self.dir / f"vectors.{epoch}.f32"
 
-    def _snapshot(self) -> Snapshot | None:
-        """The committed rows, or None when the space has none. Never writes."""
+    @contextmanager
+    def _pinned(self) -> Iterator[Pinned | None]:
+        """One read transaction for the ``with`` block: the committed rows of one epoch,
+        memory-mapped, with that commit's move maps and text keys. None when the space has no
+        store yet. Never writes. The mapped rows stay valid after the block, even once a
+        compaction deletes their file."""
         conn = self._read()
         if conn is None:
-            return None
+            yield None
+            return
         try:
-            for _attempt in range(3):
-                meta = self._meta(conn)
-                rows = int(meta.get("rows", 0))
-                if rows == 0:
-                    return None
-                epoch, dim = int(meta["epoch"]), int(meta["dim"])
-                try:
-                    with open(self._path(epoch), "rb") as fh:
-                        if fh.read(HEADER) != header(dim, epoch):
-                            raise ValueError(f"{self._path(epoch)}: header does not match the store's meta")
-                    matrix = np.memmap(self._path(epoch), dtype="<f4", mode="r", offset=HEADER, shape=(rows, dim))
-                except FileNotFoundError:
-                    continue  # a compaction replaced the file between the two reads
-                return Snapshot(epoch=epoch, dim=dim, matrix=matrix)
-            raise RuntimeError(f"{self.dir}: vectors file keeps moving; is a compaction looping?")
+            yield self._pin(conn)
         finally:
             conn.close()
+
+    def _pin(self, conn: sqlite3.Connection) -> Pinned:
+        for _attempt in range(3):
+            conn.execute("BEGIN")
+            meta = self._meta(conn)
+            rows, epoch = int(meta.get("rows", 0)), int(meta.get("epoch", 0))
+            if rows == 0:
+                return Pinned(conn, epoch, None)
+            dim = int(meta["dim"])
+            try:
+                with open(self._path(epoch), "rb") as fh:
+                    if fh.read(HEADER) != header(dim, epoch):
+                        raise ValueError(f"{self._path(epoch)}: header does not match the store's meta")
+                matrix = np.memmap(self._path(epoch), dtype="<f4", mode="r", offset=HEADER, shape=(rows, dim))
+            except FileNotFoundError:
+                conn.execute("ROLLBACK")  # a compaction replaced the file after the meta was read
+                continue
+            return Pinned(conn, epoch, Snapshot(epoch=epoch, dim=dim, matrix=matrix))
+        raise RuntimeError(f"{self.dir}: vectors file keeps moving; is a compaction looping?")
+
+    def _snapshot(self) -> Snapshot | None:
+        """The committed rows, or None when the space has none. Never writes."""
+        with self._pinned() as at:
+            return None if at is None else at.snap
 
     def _rows_for(self, keys: Iterable[bytes]) -> tuple[int, dict[bytes, int]]:
         """``(epoch, {key: row})`` for the keys the store holds, read in one transaction."""
         conn = self._read()
         if conn is None:
             return 0, {}
-        keys = list(keys)
         try:
             conn.execute("BEGIN")
             meta = self._meta(conn)
-            found: dict[bytes, int] = {}
-            for i in range(0, len(keys), _BATCH):
-                part = keys[i : i + _BATCH]
-                marks = ",".join("?" * len(part))
-                found.update(conn.execute(f"SELECT sha, row FROM vec WHERE sha IN ({marks})", part).fetchall())
-            return int(meta.get("epoch", 0)), found
+            return int(meta.get("epoch", 0)), _lookup(conn, keys)
         finally:
             conn.close()
-
-    def _forward(self, since: int, until: int) -> np.ndarray | None:
-        """Where rows of epoch ``since`` live at epoch ``until`` (-1 = compacted away).
-
-        None when a map it needs is missing (the rows are then unusable).
-        """
-        conn = self._read()
-        if conn is None:
-            return None
-        try:
-            maps = conn.execute(
-                "SELECT map FROM fwd WHERE epoch >= ? AND epoch < ? ORDER BY epoch", (since, until)
-            ).fetchall()
-        finally:
-            conn.close()
-        if not maps or len(maps) != until - since:
-            return None
-        composed = np.frombuffer(maps[0][0], dtype="<i4").astype(np.int64)
-        for (blob,) in maps[1:]:
-            step = np.frombuffer(blob, dtype="<i4").astype(np.int64)
-            composed = np.where(composed >= 0, step[np.maximum(composed, 0)], -1)
-        return composed
 
     def holders(self) -> set[str]:
         """The indexes registered with this space (their ``Index.holder``), which
@@ -310,8 +339,9 @@ class VectorStore:
             keep: set[bytes] = set().union(*(ix.hashes() for ix in indexes))
             meta = self._meta(conn)
             dim, rows, epoch = int(meta["dim"]), int(meta["rows"]), int(meta["epoch"])
-            # A move map is needed while some index still holds rows of its epoch or older;
-            # embed_missing remaps an index to the current epoch, so the maps stay few.
+            # A move map is kept while some index given here holds rows of its epoch or older;
+            # embed_missing remaps an index to the current epoch, so the maps stay few. A read
+            # whose older snapshot needed a deleted map finds those rows by text key instead.
             oldest = min((e for ix in indexes if (e := _oldest_epoch(ix, self.space)) is not None), default=epoch)
             conn.execute("DELETE FROM fwd WHERE epoch < ?", (min(oldest, epoch),))
             entries = conn.execute("SELECT sha, row FROM vec ORDER BY row").fetchall()

@@ -50,6 +50,12 @@
   (it raised), and `window()` skips blank units (it made a whitespace chunk).
 - `VectorStore.compact` drops the move maps no index needs any more; it kept one
   per compaction for ever (4 bytes a row each).
+- A read no longer loses vectors to a compaction that lands mid-read. Once
+  `compact` had dropped the move map a reader's index snapshot needed, every doc
+  in that snapshot read as unvectored, and a hybrid search fell back to keyword
+  search without saying why. A read now takes the store's rows, move maps and
+  text keys from one transaction, and finds a row whose map is gone by its text
+  key.
 
 ## [0.1.0] - unreleased
 

@@ -25,7 +25,7 @@ import pytest
 
 from ftsvec import Chunk, EmbedderUnavailable, Index, Unit, VectorStore, matches, search
 from ftsvec.keys import chunk_key
-from ftsvec.vectors import layout, vector_top
+from ftsvec.vectors import resolved, vector_top
 
 from .conftest import DIM, WORDS, StubEmbedder, corpus, load, put_text
 
@@ -81,17 +81,16 @@ def test_irrelevance(tmp_path: Path, seed: int, cosine: float) -> None:
     qv = embedder.vector(q) / np.linalg.norm(embedder.vector(q))
 
     def top(k: int) -> list[tuple[str, int]]:
-        lay = layout(ix, store, snap)
-        names = dict(ix.conn.execute("SELECT ord, doc FROM searchidx_docs"))
-        positions, _ = vector_top(snap, lay, qv, k, None)
-        return [(names[int(lay.doc[p])], int(lay.ord[p])) for p in positions]
+        with resolved(ix, store) as got:
+            assert got is not None
+            names = dict(ix.conn.execute("SELECT ord, doc FROM searchidx_docs"))
+            positions, _ = vector_top(*got, qv, k, None)
+            return [(names[int(got[1].doc[p])], int(got[1].ord[p])) for p in positions]
 
     positive = int((snap.matrix @ qv > 0).sum())
     before = {k: top(k) for k in range(1, positive + 1)}
     doc = _with_irrelevant(ix, embedder, q, cosine)
     ix.embed_missing(store)
-    snap = store._snapshot()
-    assert snap is not None
     assert {k: top(k) for k in range(1, positive + 1)} == before
 
     relevant = {d for d, units in texts.items() if any(q in u.split() for u in units)}
@@ -212,12 +211,11 @@ def _crowded(tmp_path: Path, long_docs: int, short_have_term: bool) -> tuple[Ind
 
 
 def _first_pool_docs(ix: Index, store: VectorStore, embedder: StubEmbedder, k: int) -> int:
-    snap = store._snapshot()
-    assert snap is not None
-    lay = layout(ix, store, snap)
     qv = embedder.vector("beacon") / np.linalg.norm(embedder.vector("beacon"))
-    positions, _ = vector_top(snap, lay, qv, k, None)
-    return len(set(lay.doc[positions].tolist()))
+    with resolved(ix, store) as got:
+        assert got is not None
+        positions, _ = vector_top(*got, qv, k, None)
+        return len(set(got[1].doc[positions].tolist()))
 
 
 def test_narrow_pool_deepens_past_crowding_docs(tmp_path: Path) -> None:

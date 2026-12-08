@@ -94,7 +94,7 @@ import ftsvec
 from ftsvec import query as grammar
 from ftsvec.rank import POOL, RECALL, mmr, rrf
 from ftsvec.search import _keyword_docs, _unit_hits
-from ftsvec.vectors import layout, scope_ords, vector_top
+from ftsvec.vectors import resolved, scope_ords, vector_top
 
 from .adopt import Adopted, adopt
 
@@ -316,9 +316,9 @@ class Judge:
         self.lane = lane
         self.a = lane.adopted
         self.conn = self.a.index.conn
-        self.snap = self.a.store._snapshot()
-        assert self.snap is not None
-        self.lay = layout(self.a.index, self.a.store, self.snap)
+        with resolved(self.a.index, self.a.store) as got:
+            assert got is not None
+            self.snap, self.lay = got
         self.names = dict(self.conn.execute("SELECT ord, doc FROM searchidx_docs"))
 
     # siftd's MMR renormalizes the (already normalized) rows it is handed
