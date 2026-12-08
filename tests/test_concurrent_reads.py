@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ftsvec import Index, VectorStore, doc_vectors, match_units, search
+from ftsvec import Index, VectorStore, doc_vectors, match_units, matches, search
 
 from .conftest import DIM, StubEmbedder, put_text
 
@@ -31,6 +31,8 @@ READS: dict[str, Callable[[Index, VectorStore], object]] = {
     "rrf": lambda ix, st: search(ix, "beacon harbour", n=5, store=st, fusion="rrf"),
     "doc_vectors": lambda ix, st: _plain(doc_vectors(ix, st)),
     "match_units": lambda ix, st: match_units(ix, "d3", "beacon harbour"),
+    # the rewrite hands d3's old ord to d5: a torn read returned a doc outside the scope
+    "matches": lambda ix, st: matches(ix, "beacon harbour", scope={"d3"}),
 }
 
 

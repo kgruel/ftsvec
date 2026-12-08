@@ -18,9 +18,10 @@
 ### Fixed
 
 - Narrow scores never rise along a list, even after deepening.
-- `search`, `doc_vectors` and `match_units` read one snapshot, so a writer
-  committing mid-read can no longer tear them, and a compaction landing between
-  the index read and the store read no longer leaves docs unvectored.
+- `search`, `doc_vectors`, `match_units` and `matches` read one snapshot, so a
+  writer committing mid-read can no longer tear them (a torn `matches` could
+  return a doc outside its scope), and a compaction landing between the index
+  read and the store read no longer leaves docs unvectored.
 - `ensure_schema` and `drop` land whole; a rollback after `ensure_schema` no
   longer leaves tables without meta.
 - `embed_missing` bumps `generation` when it maps docs to vectors.

@@ -382,16 +382,17 @@ def matches(index: Index, q: str, *, scope: Collection[str] | None = None) -> se
     every = grammar.parse_query(q)
     if every is None or not index.present:
         return set()
-    among = scope_ords(index.conn, scope)
-    clause, params = _in("u.doc", among)
-    return {
-        r[0]
-        for r in index.conn.execute(
-            "SELECT DISTINCT d.doc FROM searchidx_fts CROSS JOIN searchidx_units u ON u.id = searchidx_fts.rowid"
-            f" CROSS JOIN searchidx_docs d ON d.ord = u.doc WHERE searchidx_fts MATCH ?{clause}",
-            (every, *params),
-        )
-    }
+    with reading(index.conn):  # the scope's ords and the match must see one commit
+        among = scope_ords(index.conn, scope)
+        clause, params = _in("u.doc", among)
+        return {
+            r[0]
+            for r in index.conn.execute(
+                "SELECT DISTINCT d.doc FROM searchidx_fts CROSS JOIN searchidx_units u ON u.id = searchidx_fts.rowid"
+                f" CROSS JOIN searchidx_docs d ON d.ord = u.doc WHERE searchidx_fts MATCH ?{clause}",
+                (every, *params),
+            )
+        }
 
 
 def match_units(index: Index, doc: str, phrase: str) -> list[str]:
