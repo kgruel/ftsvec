@@ -180,6 +180,30 @@ def test_compact_needs_every_holder(tmp_path: Path, embedder: StubEmbedder) -> N
     assert search(two, "meadow", store=store)[1].unvectored == 0
 
 
+def test_a_rolled_back_index_stays_registered_until_forgotten(tmp_path: Path, embedder: StubEmbedder) -> None:
+    """embed_missing registers its index before paying for a vector, and that commits in the store
+    whatever the caller's transaction does. A rolled-back (or dropped) index so stays a holder:
+    compact refuses, naming it, rather than drop vectors a live index might hold; holders() shows
+    it and forget() releases it."""
+    store = VectorStore(tmp_path / "v", embedder)
+    kept = Index.ensure_schema(sqlite3.connect(tmp_path / "kept.db"))
+    put_text(kept, "a", ["kept text"])
+    kept.embed_missing(store)
+    kept.conn.commit()
+    conn = sqlite3.connect(tmp_path / "gone.db")
+    conn.execute("BEGIN")
+    gone = Index.ensure_schema(conn)
+    put_text(gone, "b", ["gone text"])
+    gone.embed_missing(store)
+    conn.rollback()
+    assert not Index(conn).present
+    assert store.holders() == {kept.holder, gone.holder}
+    with pytest.raises(ValueError, match=str(gone.holder)):
+        store.compact(kept)
+    store.forget(gone.holder or "")
+    assert store.compact(kept) == 1  # the rolled-back index's vector goes
+
+
 class _Racing:
     """An index whose text keys are read while another process tries to write the store."""
 
