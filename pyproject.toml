@@ -45,7 +45,7 @@ packages = ["src/ftsvec"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "parity: compares against a siftd checkout on the frozen snapshot (needs SIFTD_SRC and FROZEN)",
+    "parity: optional reference-corpus parity checks",
 ]
 
 [tool.ruff]
