@@ -1,7 +1,4 @@
-"""Keyword (SQLite FTS5) and vector search over one application's documents.
-
-``ftsvec`` is a working name; see the README.
-"""
+"""Keyword (SQLite FTS5) and vector search over one application's documents."""
 
 from ftsvec.index import Index, SchemaMismatch, drop
 from ftsvec.query import parse_query

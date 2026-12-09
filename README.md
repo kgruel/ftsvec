@@ -4,237 +4,122 @@ Keyword search (SQLite FTS5) and vector search over one application's documents,
 fused into one ranked list with one hit per document. Each search also reports
 what its list could not cover.
 
-**Status:** 0.1.0, unpublished.
+## Why ftsvec
 
-**The name is unsettled.** `ftsvec` is a working name. It stays out of every
-on-disk format: no table name, file name, file header or hash preimage contains
-it. The index tables are `searchidx_*`, the vector file magic is `VECST01`, and
-the hash labels are `vecstore/...`. A rename changes no stored byte.
+- **Disposable SQLite index, caller-owned transactions.** Six `searchidx_*`
+  tables live in your SQLite database, updated per document in O(doc) inside
+  your own transaction. The library never commits, never writes on reads, and
+  rebuilds from source data instead of migrating schemas.
+- **Durable, content-addressed `VectorStore`, embedder-agnostic.** Vectors live
+  separately as memory-mapped float32 files keyed by SHA-256 of chunk text and
+  embedder identity. Rebuilding the index or re-chunking embeds only texts the
+  store lacks; you supply any local or HTTP `Embedder` implementation.
+- **RRF and MMR fusion, one hit per document.** Choose `"narrow"` (keyword
+  recall followed by MMR) or `"rrf"` (reciprocal-rank fusion). Both break ties
+  deterministically, keep scores non-increasing, and expose list-independent
+  `Hit.cosine`.
+- **Honest `Remainder` reporting.** Every search returns `(hits, remainder)`
+  stating which engine ran, why vector search degraded (`no-store`,
+  `no-vectors`, or `embedder-unavailable`), how many in-scope documents lack
+  vectors, and whether keyword search fell back to OR.
 
-## Use
+## Install
+
+Requires Python 3.12+ and NumPy (`>=2.0`). Ships no embedders or network
+clients.
+
+```bash
+uv add ftsvec
+```
+
+```bash
+pip install ftsvec
+```
+
+## Quickstart
 
 ```python
-import sqlite3, ftsvec
+import sqlite3
+from collections.abc import Sequence
+from pathlib import Path
+import numpy as np
+import ftsvec
+
+
+class DemoEmbedder:  # replace with your HTTP or local embedding client
+    identity = "demo/bow:v1:dim=8"
+
+    def embed(self, texts: Sequence[str], role: ftsvec.Role) -> np.ndarray:
+        vecs = np.zeros((len(texts), 8), dtype=np.float32)
+        for i, text in enumerate(texts):
+            for word in text.lower().split():
+                vecs[i, sum(word.encode()) % 8] += 1.0
+        return vecs
+
 
 conn = sqlite3.connect("app.db")
-ix = ftsvec.Index.ensure_schema(conn)          # the one call that creates tables
-units = [ftsvec.Unit("title", "Lanterns over the harbour"), ftsvec.Unit("body/0", "...")]
+ix = ftsvec.Index.ensure_schema(conn)          # creates searchidx_* tables once
+units = [
+    ftsvec.Unit("title", "Lanterns over the harbour"),
+    ftsvec.Unit("body/0", "Fog rolled past the breakwater at dusk."),
+]
 ix.put("post/1", units, ftsvec.window(units))  # whole-doc replace, inside your transaction
-conn.commit()                                  # the library never commits
+conn.commit()                                  # ftsvec never commits
 
-store = ftsvec.VectorStore(root / "vectors", my_embedder)  # you supply the Embedder
+store = ftsvec.VectorStore(Path("vectors"), DemoEmbedder())
 ix.embed_missing(store)                        # embeds only texts the store lacks
 conn.commit()
 
-hits, rem = ftsvec.search(ftsvec.Index(conn), "harbour lanterns", n=20, store=store, fusion="rrf")
+hits, rem = ftsvec.search(ftsvec.Index(conn), "harbour lanterns", n=10, store=store, fusion="rrf")
 ```
 
-`examples/stream_archiver_search.py` is a complete consumer outside siftd. It
-gives a stream archive a semantic `search_archive`, using an OpenAI-compatible
-embedder over the host's own HTTP client. `python examples/stream_archiver_search.py`
-runs its demo, and `tests/test_example_stream_archiver.py` runs it end to end.
+For keyword-only search, omit `store` (`ftsvec.search(ftsvec.Index(conn), "harbour")`).
 
 ## Public API
 
-| Name | What it is |
+| Name | Role |
 |---|---|
-| `Index(conn)` | The index tables in the caller's connection. It only reads, so it is safe on a `mode=ro` or `query_only` connection and on a database with no index. |
-| `Index.ensure_schema(conn)` | Creates the tables if absent. This is the only schema write. |
-| `Index.put(doc, units, chunks)`, `Index.delete(doc)` | Replace a whole doc, or delete it. Every statement is keyed on the doc. |
-| `Index.embed_missing(store, max_texts=None)` → `Coverage` | Gives every doc vectors in the store's space. Only texts the store lacks are embedded. |
-| `Index.coverage(store)` → `Coverage` | How many docs the index holds and how many a search can reach by vector. Never writes or embeds, so it suits a status probe on a `mode=ro` connection. |
-| `Index.hashes()`, `Index.generation` | The text keys the index refers to, and a counter bumped by every write that changes what a read returns: a changed put, a delete, an `embed_missing` that mapped docs (a cheap fingerprint). |
-| `drop(conn)` | Removes the whole index. A schema change is a drop and a rebuild. |
-| `VectorStore(root, embedder)` | The durable vector cache for one embedder identity. It has `add(texts, vectors)`, `compact(*indexes)`, `holders()` (the indexes registered with it, which `compact` requires) and `forget(holder)` (for a registered index that no longer exists). |
-| `search(index, q, *, n, scope, store, fusion)` → `(list[Hit], Remainder)` | The `n` best docs. `store=None` is keyword-only. `fusion` is `"narrow"` or `"rrf"`. |
-| `matches(index, q, *, scope)` → `set[str]` | Every doc with a unit that holds all the terms. Strict AND, no fallback. |
-| `match_units(index, doc, phrase)` → `list[str]` | The anchors of `doc`'s units that contain `phrase`, in unit order. |
-| `parse_query(q)` → `str \| None` | The query grammar. `None` means there is no word, so it doubles as the empty-query guard. |
-| `doc_vectors(index, store, docs=None, *, kinds=None)` → `DocVectors` | Per-doc unit-norm mean vectors and each doc's chunk count. |
-| `window(units, *, target=256, max=384, overlap=25)` → `list[Chunk]` | A chunking helper. It is not policy. |
-| `Unit`, `Chunk`, `Hit`, `Remainder`, `Coverage`, `Embedder`, `EmbedderUnavailable`, `CompactionContention`, `Role`, `Fusion`, `SchemaMismatch` | Value types and errors. |
+| `Index(conn)` | Read-only handle to the index tables in `conn`. Safe on `mode=ro`, `query_only`, and unindexed databases. |
+| `Index.ensure_schema(conn)` | Creates the `searchidx_*` tables if absent. The only schema write. |
+| `Index.put(doc, units, chunks)`, `Index.delete(doc)` | Whole-doc replace or delete in O(doc), inside the caller's transaction. |
+| `Index.embed_missing(store, *, max_texts=None)` -> `Coverage` | Maps docs to vectors in `store`'s space, embedding only missing chunk texts. |
+| `Index.coverage(store)` -> `Coverage` | Read-only count of total and vector-reachable docs; never writes or embeds. |
+| `Index.hashes()`, `Index.generation` | Chunk text keys referenced by the index, and a change counter bumped on writes that alter reads. |
+| `drop(conn)` | Removes all index tables and triggers as one unit. |
+| `VectorStore(root, embedder)` | Durable vector cache for one embedder identity: `add(texts, vectors)`, `compact(*indexes)`, `holders()`, `forget(holder)`. |
+| `search(index, q, *, n=10, scope=None, store=None, fusion="narrow")` -> `(list[Hit], Remainder)` | Top `n` documents, one hit per doc. `store=None` is keyword-only; `fusion` is `"narrow"` or `"rrf"`. |
+| `matches(index, q, *, scope=None)` -> `set[str]` | Every doc with a unit holding all query terms. Strict AND, no fallback. |
+| `match_units(index, doc, phrase)` -> `list[str]` | Anchors of `doc`'s units containing `phrase` literally, in unit order. |
+| `parse_query(q)` -> `str \| None` | Total query grammar. Returns `None` when `q` contains no words. |
+| `doc_vectors(index, store, docs=None, *, kinds=None)` -> `DocVectors` | Per-doc unit-norm mean vectors (with kind fallback) and vectored chunk counts. |
+| `window(units, *, target=256, max=384, overlap=25)` -> `list[Chunk]` | Token-windowing helper. Optional; callers may supply their own chunks. |
+| `Unit`, `Chunk`, `Hit`, `Remainder`, `Coverage`, `DocVectors`, `Embedder`, `EmbedderUnavailable`, `CompactionContention`, `SchemaMismatch`, `Role`, `Fusion` | Value types, protocol, and exceptions. |
 
-`Embedder` is a protocol: an `identity` string plus `embed(texts, role)`, which
-returns a float32 array. The library ships no embedder; a consumer writes a small
-adapter around its own HTTP or local client. `EmbedderUnavailable` is the only
-exception that makes `search()` fall back to keyword search.
+`Embedder` is a protocol: an `identity` string naming everything that affects
+document vectors (model, prefix or input type, dimensions) plus
+`embed(texts, role)` returning a `(len(texts), dim)` float32 array.
+`EmbedderUnavailable` is the only exception that makes `search()` degrade to
+keyword search; all other exceptions propagate.
 
-A `Hit`'s `score` orders its one list and means nothing outside it: an RRF score
-is a fused rank below 0.1, a narrow score an MMR score. `Hit.cosine` is the hit's
-chunk's cosine to the query whenever the doc was found by vector (None
-otherwise), the same number in every list and fusion, so a host's similarity
-threshold reads `cosine`.
+A `Hit`'s `score` orders its single result list and means nothing across lists:
+an RRF score is a fused rank below 0.1, while a narrow score is an MMR score.
+`Hit.cosine` carries the hit chunk's cosine similarity to the query whenever
+`"vector"` is in `Hit.via` (`None` otherwise), so a caller applying a
+similarity threshold reads `cosine`. `Hit.anchor` is always a member of
+`Hit.anchors`.
 
-This `Remainder` is `(engine, reason, unvectored, or_fallback)`. It is not the
-`faces` library's `Remainder(kind, note, count, ids)`; a host that uses both
-converts between them at its seam.
+`Remainder(engine, reason, unvectored, or_fallback)` reports what the search
+could not cover: which engine ran (`"hybrid"` or `"keyword"`), why vector
+search did not run (`"no-store"`, `"no-vectors"`, `"embedder-unavailable"`, or
+`None`), how many in-scope docs were reachable only by keyword, and whether
+keyword recall fell back to OR.
 
-## Query grammar
+## Design
 
-`word | word* | "phrase" | "phrase"*`, where `word` is `\w+`. Everything else is
-a separator. Every term is emitted quoted, so FTS5 operators (`OR`, `NOT`,
-`NEAR`), column filters, carets and NUL are searched for, never interpreted.
-`parse_query` never raises, and FTS5 accepts everything it returns.
+See [DESIGN.md](https://github.com/kgruel/ftsvec/blob/main/DESIGN.md) for the
+query grammar, fusion and deepening semantics, on-disk formats, compaction and
+two-database snapshot concurrency, local invariants, and scope boundaries.
 
-Terms are ANDed. The search falls back to OR only when AND finds fewer than 10
-docs in the whole index; neither the scope nor `n` enters that decision. RRF's
-keyword list is AND only, as siftd's hybrid list is.
-
-## On-disk formats
-
-**The index** is six tables in the caller's own SQLite database. It is
-disposable: there are no migrations, and it is rebuilt from the application's
-data.
-
-- `searchidx_meta` holds key/value pairs: `schema` (`"1"`), `generation` (the
-  change counter) and `holder` (a random id that names this index to vector
-  stores).
-- `searchidx_docs(ord, doc)` has one row per document. `doc` is the caller's
-  opaque id. `ord` is an internal integer whose order nothing depends on.
-- `searchidx_units(id, doc, anchor, text)` holds the keyword-indexed pieces and
-  is indexed on `doc`. Several units of one doc may share an anchor.
-- `searchidx_fts` is an external-content FTS5 table over `searchidx_units.text`,
-  kept in step by insert and delete triggers. Its tokenizer is
-  `porter unicode61 remove_diacritics 2`. Text is stored once, and `snippet()`
-  works.
-- `searchidx_chunks(doc, ord, kind, sha, anchors, text)` holds the embedded
-  pieces. `sha` is the store key of the chunk text, and `anchors` is a JSON list.
-- `searchidx_vrows(doc, space, epoch, rows)` holds, per doc and vector space, the
-  store row of each chunk as little-endian int32 in chunk order, plus the store
-  epoch the rows were read at. A doc gets this row only when every one of its
-  chunks has a vector.
-
-**The vector store** is durable, because its vectors cost money. It keeps one
-directory per vector space under the caller's root.
-
-- The directory name is the first 26 characters of
-  `base32(sha256("vecstore/space/v1\0" + identity))`, in lowercase.
-- `identity` is the embedder's own string. It should name everything that changes
-  a document vector: the model, the document prefix or input type, and the
-  dimensions.
-- `space.sqlite` holds four tables:
-  - `meta`: identity, dimension, committed row count, epoch and format (`1`);
-  - `vec`: text key to row;
-  - `holders`: the indexes that map into this space;
-  - `fwd`: for each compaction, where every row moved, as little-endian int32
-    (-1 for a dropped row). A map is kept while some index still holds rows of
-    its epoch or older; `embed_missing` moves an index to the current epoch, and
-    the next `compact` drops the maps nobody needs. A map is a shortcut, never the
-    only way to a row: a reader whose snapshot needs a dropped map finds those rows
-    by their text keys.
-- `vectors.<epoch>.f32` starts with a 48-byte header: the magic `VECST01\0`, the
-  format and the dimension as uint32, the epoch as uint64, then padding. The rows
-  follow, as unit-norm little-endian float32.
-- A text's key is `sha256("vecstore/chunk/v1\0" + utf8(text))`. A vector belongs
-  to a text and a space, never to a document or a chunker. Re-chunking embeds
-  only the texts that are new.
-- A format change ships a converter, never a rebuild.
-
-## Local invariants
-
-Each of these is held by a test in `tests/`.
-
-- **Import closure.** The library imports only the standard library and numpy.
-  numpy appears only in `rank`, `store`, `vectors` and `search`.
-- **No ambient state.** No environment reads, home paths, clocks, threads,
-  subprocesses, randomness or `ATTACH`. The allowlist holds one entry: the
-  index's holder id, which `ensure_schema` draws once with `secrets` and stores.
-- **O(doc) writes.** No statement that `put` or `delete` runs plans a scan of an
-  index table. Deleting one doc does not cost more as the corpus grows.
-- **Fixed knobs.** The arguments of `search()` stay within
-  `{index, q, n, scope, store, fusion}`. These are constants from siftd's bench,
-  not settings:
-  - recall of 40;
-  - MMR λ of 0.7;
-  - RRF k of 20/20 with a pool of 300;
-  - OR fallback below 10 docs.
-- **Reads never write.** `Index(conn)`, `search`, `matches`, `match_units` and
-  `doc_vectors` never write, scope included. Store readers never write. Only a
-  writer holding `BEGIN IMMEDIATE` drops a torn tail.
-- **A read is one snapshot, across both databases.** `search`, `doc_vectors`,
-  `coverage`, `matches` and `match_units` each read one snapshot of the index
-  (inside the caller's transaction, the caller's). Those that use vectors read the
-  store after it, in one store transaction. Readers in other processes may run
-  while a writer puts, embeds and compacts:
-  - Rows that a compaction moved in between are found through its move map or,
-    once that map is dropped, by text key. A read never loses a vector the store
-    still holds.
-  - A compaction that dropped vectors the snapshot still refers to (those of a
-    doc deleted or changed since the snapshot was taken) leaves the snapshot
-    unresolvable. The read starts again on fresh snapshots, and raises
-    `CompactionContention` if compactions keep overtaking it.
-  - A read inside the caller's transaction keeps the caller's snapshot and cannot
-    start again. There such a doc counts as unvectored, as it does in an index
-    whose holder was forgotten before a compaction.
-- **The library never commits.** The caller owns the transaction.
-- **Determinism.** Ties break on `(doc id, chunk ord)`. Any history of puts and
-  deletes that reaches the same docs gives the same tables and results, under any
-  `PYTHONHASHSEED`.
-- **Lists grow with n.**
-  - Narrow recalls `max(40, n)` docs.
-  - When a few long docs crowd narrow's pool, MMR continues on a deeper pool.
-    Narrow's deepening only ever appends.
-  - RRF's lists are `max(300, 3n)` deep and deepen until the fusion holds `n`
-    docs. RRF's deepening may reorder the docs it held, because deeper lists add
-    rank contributions to them.
-  - Scores never rise along a list, whichever fusion made it.
-- **A hit's anchor is one of its anchors.** `Hit.anchor in Hit.anchors` for every
-  hit, so a host marking the matched turn and a host enriching the chunk's turns
-  agree.
-- **Laws.** These are property-tested with a stub embedder: irrelevance, filter
-  monotonicity, degradation, determinism and cache transparency, content
-  addressing, and a total grammar. Each stated exception has its own test.
-
-## Provenance
-
-Built from siftd at commit `692be278` (the `ui-signin` worktree).
-
-Lifted verbatim, so siftd's adoption can diff them:
-
-| Here | siftd at `692be278` |
-|---|---|
-| `window.py`: `estimate_tokens`, `chunk_text`, `_split_with_overlap`, `_split_words`, `_split_sentences`, `_window_exchanges` | `src/siftd/embeddings/chunker.py` |
-| `rank.py`: `_top_k` | `src/siftd/storage/embeddings.py` |
-| `store.py`: `_normalize_rows_in_place` | `src/siftd/storage/embeddings.py` |
-| `search.py`: `_normalize_fts_score` | `src/siftd/api/search.py` |
-
-Adapted:
-
-| Here | siftd at `692be278` | Change |
-|---|---|---|
-| `rank.mmr` | `src/siftd/search.py::mmr_rerank` | Vectorized. Continues a selection on a deeper pool. Ties go to canonical order. |
-| `rank.rrf` | `src/siftd/api/search.py::_fuse_hybrid` | Works on plain tuples. Bridges on `unit.anchor in chunk.anchors`. |
-| `vectors.doc_vectors` | `src/siftd/storage/embeddings.py::conversation_vectors` | Same block arithmetic. |
-| constants in `rank.py` | `embeddings/presets.py` (`NARROW_RECALL_DEFAULT`), `api/search.py` (`_RRF_*`), `storage/fts.py` (`min_and_hits`) | Values unchanged. |
-
-## Development
-
-```bash
-./dev setup    # .venv with Python 3.12 (uv)
-./dev lint     # ty, ruff (fixes), ruff format
-./dev test     # the default suite: no siftd, no network
-./dev check    # lint without fixing, then the suite (plus specs/ if spock is installed)
-./dev spec     # formal protocol models in specs/ via spock test
-./dev parity   # opt-in: against siftd on a frozen snapshot (tests/parity/README.md)
-```
-
-## Not in v0.1
-
-- **Retrieval:** ANN, quantization, `sqlite-vec`, rerankers, query expansion.
-- **Knobs and syntax:**
-  - recency, thresholds, and recall or λ settings;
-  - a semantic-only mode;
-  - raw FTS syntax, and OR, NOT or NEAR;
-  - auto-prefixing the last typed word, which belongs to the caller's UI.
-- **Catalog features:** multi-field bm25, paging cursors, totals, an `exclude` id
-  set.
-- **Plumbing:**
-  - bundled embedders and provider presets;
-  - chunk-plan caching and concurrent embedding;
-  - a shared matrix cache;
-  - table prefixes;
-  - backends other than SQLite.
-
-## Licence
+## License
 
 MIT. Copyright (c) 2026 Kyle Gruel.

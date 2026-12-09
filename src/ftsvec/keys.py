@@ -1,7 +1,7 @@
 """The two hash preimages of the durable vector store.
 
-Both carry a domain label and a version and neither carries the library's name:
-the name is a working name, and these bytes outlive it. Changing either label
+Both carry a domain label and a version and neither carries the package name,
+so the stored bytes outlive any packaging change. Changing either label
 re-keys every stored vector, so it is a format change that ships a converter.
 """
 

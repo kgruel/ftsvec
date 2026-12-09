@@ -1,22 +1,30 @@
 [project]
 name = "ftsvec"
 version = "0.1.0"
-description = "Keyword (SQLite FTS5) and vector search over one application's documents, fused into one ranked list with one hit per document"
+description = "Hybrid SQLite FTS5 and vector search with a durable content-addressed vector store"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Kyle Gruel", email = "kylegruel@gmail.com" }]
 requires-python = ">=3.12"
 dependencies = ["numpy>=2.0"]
+keywords = ["sqlite", "fts5", "vector-search", "hybrid-search", "rrf", "mmr", "embeddings", "search"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Database",
     "Topic :: Text Processing :: Indexing",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://github.com/kgruel/ftsvec"
+Repository = "https://github.com/kgruel/ftsvec"
+Issues = "https://github.com/kgruel/ftsvec/issues"
 
 [dependency-groups]
 dev = [
@@ -50,3 +58,6 @@ ignore = ["E501"]
 
 [tool.ty.environment]
 python-version = "3.12"
+
+[tool.ty.src]
+include = ["src", "examples"]
