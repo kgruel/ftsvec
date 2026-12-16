@@ -149,7 +149,10 @@ class Index:
 
     def _writable(self) -> None:
         if not self.present:
-            raise RuntimeError("no index in this database: call Index.ensure_schema(conn) on a write connection")
+            raise RuntimeError(
+                "this Index saw no index when it was built: write through the Index that"
+                " Index.ensure_schema(conn) returns, or build a new Index(conn) after it"
+            )
 
     def _bump(self) -> None:
         self.conn.execute("UPDATE searchidx_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'generation'")

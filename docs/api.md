@@ -108,9 +108,9 @@ Replaces `doc` whole.
 - Not checked: that chunk anchors name units of the doc. Empty `units` make a doc that no
   keyword search finds. Empty `chunks` make a doc that `embed_missing` skips.
 
-Raises `RuntimeError` when the index is not present, including for a handle
-built before `ensure_schema`, where the message wrongly says the database has no index
-(ROADMAP.md NOW-5). SQLite errors propagate, for example on a read-only connection.
+Raises `RuntimeError` when the handle saw no index when it was built, including a handle built
+before `ensure_schema`: write through the `Index` that `ensure_schema` returns. SQLite errors
+propagate, for example on a read-only connection.
 
 Guarantee: every statement is keyed on the doc, checked against `EXPLAIN QUERY PLAN`
 (`tests/test_writes_are_per_doc.py`).

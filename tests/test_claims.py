@@ -89,7 +89,6 @@ def test_match_units_matches_through_the_tokenizer(base: str, lead: str) -> None
     assert "literally" not in _said(match_units)
 
 
-@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-5: a stale handle's write error says there is no index")
 def test_a_stale_handle_says_what_it_saw() -> None:
     conn = sqlite3.connect(":memory:")
     early = Index(conn)

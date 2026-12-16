@@ -68,6 +68,8 @@
 - `window()`'s docstring no longer says "never over `max`": `max` bounds the
   units left whole, not the pieces of a split unit. `match_units`' docstring
   and the README say the phrase matches through the tokenizer, not literally.
+- A write through an `Index` built before `ensure_schema` says that the handle
+  saw no index when it was built, rather than that the database has none.
 - `embed_missing` bumps `generation` once per call that maps docs, at the first
   batch that does, rather than once per 256-doc batch: a remap after a
   compaction moved it 157 times at N=40k, invalidating generation-keyed caches

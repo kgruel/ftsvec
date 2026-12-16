@@ -83,6 +83,7 @@ index searches by OR" sample)
   parent once. DESIGN.md:150-154 now says which directory is fsynced.
 
 **NOW-5. A stale `Index` handle's write error is wrong.** (both; XS; this pass)
+- **Done** (CHANGELOG, Unreleased). The error says what the handle saw; behaviour is unchanged.
 - `Index(conn)` reads `present` once. A handle built before
   `ensure_schema` raises "no index in this database: call Index.ensure_schema(conn)" on `put`,
   although the index exists (`index.py:150-152`; guide Pitfalls sample).

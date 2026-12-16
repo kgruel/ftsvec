@@ -464,8 +464,8 @@ assert Spy.seen == [True, False]
 
 **An `Index` is a snapshot of its meta.** `present` and `holder` are read at construction
 . A handle built before `ensure_schema`, or kept across a rebuild, reads as
-empty or names the old holder. A write through it raises "no index in this database" although
-there is one (`index.py:150-152`; ROADMAP.md NOW-5).
+empty or names the old holder. A write through it raises `RuntimeError`, saying the handle saw
+no index when it was built: write through the `Index` that `ensure_schema` returns.
 
 ```python runnable
 other = sqlite3.connect("other.db")
@@ -476,7 +476,7 @@ try:
     early.put("x", [ftsvec.Unit("u", "harbour")], [])
     raise AssertionError("a stale handle refuses writes")
 except RuntimeError as stale:
-    assert "no index in this database" in str(stale)
+    assert "saw no index when it was built" in str(stale)
 assert ftsvec.Index(other).present
 ```
 
