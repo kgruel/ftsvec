@@ -151,7 +151,7 @@ its hybrid search; S)
   windowed from, so the atlas may read its own tables. Build `Index.chunks` only if that read is
   worse.
 - `Index.docs(prefix="") -> list[str]` waits for an SA port. The example reads its own
-  `catalog_keys` before purging (`examples/stream_archiver_search.py:106-112`), which suffices.
+  `catalog_keys` before purging (`examples/stream_archiver_search.py:130-136`), which suffices.
 - Ratchets as in NEXT-1. Each new read joins `reading()` and writes nothing.
 
 **NEXT-3. Query embedding outside the read snapshot.** (siftd; XS or S)
@@ -170,7 +170,7 @@ its hybrid search; S)
 
 **NEXT-4. `ftsvec.testing.HashEmbedder`.** (siftd; S)
 - Seven copies of a deterministic stub exist in code: `tests/conftest.py:18-48`, the example's
-  `_demo_post` (`examples/stream_archiver_search.py:188-199`), and five in siftd's test suite.
+  `_demo_post` (`examples/stream_archiver_search.py:225-236`), and five in siftd's test suite.
   The README's `DemoEmbedder` and the guide's `HashEmbedder` are two more.
 - Sketch: `ftsvec.testing.HashEmbedder(dim=8, identity="test/hash:v1")`, numpy only. Hypothesis
   strategies stay out: they would fail the import-closure and no-extras ratchets
@@ -189,8 +189,8 @@ its hybrid search; S)
 | LATER-2 | `embed_missing` bumps `generation` only when a remap changes a read | Over-invalidation after `compact` only: one bump per call (it was one per 256-doc batch; fixed in Unreleased) | A consumer compacts and keys a costly cache on `generation` (siftd keys its atlas cache on it but never compacts) | S | A remap after `compact` bumped `generation` once per 256-doc batch (157 bumps at N=40k) although no read changes (guide section 9). Now it bumps once |
 | LATER-3 | `scope` as SQL run inside the search's snapshot | A Python set. `BEGIN` before computing it gives one snapshot (guide section 6) | A profile shows `scope_ords` dominating a search (about +20 ms at 30k ids on 90k docs) | M | A consumer building `scope` from SQL. `BEGIN` already gives one snapshot, so only performance motivates it |
 | LATER-4 | `snippets(index, q, docs)` for docs that ftsvec did not rank | `match_units` per doc | A host shows highlights on `matches()` listings in its own order (an SA option, siftd's need unverified) | S | stream-archiver's date-sorted listings, which ftsvec does not rank |
-| LATER-5 | `VectorStore.orphans(*indexes) -> int` | Compact every time (about 178 ms at 40k rows) | A host wants to compact on a threshold because `compact` got slow | S | The example compacts at the end of every ingest (`examples/stream_archiver_search.py:133-147`) |
-| LATER-6 | `Remainder.degraded` | `engine == "keyword" and reason != "no-store"` (`examples/stream_archiver_search.py:170`) | A second consumer spells out the expression (the example is the first) | XS | The example spells out the expression |
+| LATER-5 | `VectorStore.orphans(*indexes) -> int` | Compact every time (about 178 ms at 40k rows) | A host wants to compact on a threshold because `compact` got slow | S | The example compacts at the end of every ingest (`examples/stream_archiver_search.py:165-184`) |
+| LATER-6 | `Remainder.degraded` | `engine == "keyword" and reason != "no-store"` (`examples/stream_archiver_search.py:207`) | A second consumer spells out the expression (the example is the first) | XS | The example spells out the expression |
 | LATER-7 | `VectorStore` read constructor by identity alone | Pass any object with `.identity`. Only search and ingest call `embed` | A read-only consumer has no embedder to hand and the typing wart bites | S | A read-only consumer of `doc_vectors` passes an embedder it never calls. A typing wart, not a defect |
 | LATER-8 | Test that the index survives `wal_checkpoint`, a journal-mode switch and `os.replace` | siftd stages and swaps already | A consumer adopts staging and swap in WAL mode (stream-archiver plans to) | S | stream-archiver's index-file lifecycle. The test would exercise SQLite more than ftsvec |
 | LATER-9 | `Unit` and `Chunk` serialisation helpers | Iterate `dataclasses.fields(Unit)` and `fields(Chunk)`, so a new field is not dropped silently | `Unit` or `Chunk` gains a field (siftd serialises both by hand) | XS | siftd's rebuild serialises `Unit` and `Chunk` field by field |
@@ -201,8 +201,8 @@ its hybrid search; S)
 | Id | Need | Where it lives instead | Why |
 |---|---|---|---|
 | NG-1 | Semantic-only search, similarity floor, vector-only docs as a supported recipe | Host: filter on `Hit.cosine`. stream-archiver's hybrid-search work keeps `mode="semantic"` in host code. Lifting it is an owner decision | `DESIGN.md:250-251`. Vector hits fill `n` at cosine 0 (guide Pitfalls) |
-| NG-2 | Paging cursors, totals, raw FTS5 syntax, per-field weights, recency, exclusion sets | Host catalog. `len(matches())` for a total. Date sort is `matches()` plus SQL | `DESIGN.md:250-254`. stream-archiver keeps these on its own FTS5 table (`examples/stream_archiver_search.py:29-36`) |
-| NG-3 | Bundled or HTTP embedders, retries, latches | Host (stream-archiver: about 40 lines over its own HTTP client). A shared embedders package once a third consumer appears | `DESIGN.md:255-257`; `tests/test_ratchets.py:106-112`; the example's embedder (`examples/stream_archiver_search.py:70-91`) |
+| NG-2 | Paging cursors, totals, raw FTS5 syntax, per-field weights, recency, exclusion sets | Host catalog. `len(matches())` for a total. Date sort is `matches()` plus SQL | `DESIGN.md:250-254`. stream-archiver keeps these on its own FTS5 table (`examples/stream_archiver_search.py:33-40`) |
+| NG-3 | Bundled or HTTP embedders, retries, latches | Host (stream-archiver: about 40 lines over its own HTTP client). A shared embedders package once a third consumer appears | `DESIGN.md:255-257`; `tests/test_ratchets.py:106-112`; the example's embedder (`examples/stream_archiver_search.py:75-96`) |
 | NG-4 | Concurrent embedding | An `Embedder` that fans out one call, or NEXT-1 plus a host pool | `DESIGN.md:255-257` |
 | NG-5 | The index file's lifecycle: paths, staging, swap, WAL, backups | Host | ftsvec sees only a connection and a directory. A store root inside a directory that the host wipes loses paid vectors (guide, "Other traps") |
 | NG-6 | ANN and quantization | Brute force over an mmap. Embed only the slice searched by meaning and give the rest no chunks. stream-archiver's slice is about 41,857 items, and search latency at that size is unmeasured | `DESIGN.md:248-249` |

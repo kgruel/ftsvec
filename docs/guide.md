@@ -77,7 +77,7 @@ def plan(paragraphs: list[str]) -> tuple[list[ftsvec.Unit], list[ftsvec.Chunk]]:
 - **Unit.** The keyword scope. A document matches by AND only when one unit holds every term
  . Put the fields a query should AND across into one unit. The
   stream-archiver mapping puts title, body, author and keywords in one
-  (`examples/stream_archiver_search.py:98-103`). Units that are too small lose AND recall: a
+  (`examples/stream_archiver_search.py:122-127`). Units that are too small lose AND recall: a
   ten-word transcript cue is too small, and a 30-60 s window of cues works.
 - **Anchor.** Your locator for a unit (event id, paragraph, timestamp). Several units may
   share one. Hits carry anchors back in `Hit.anchor` and `Hit.anchors`.
@@ -163,7 +163,7 @@ assert degraded
   (network, 429, 5xx, weights absent). Search then answers by keyword and says why. Any other
   exception propagates. Retry and latch policy is yours. The
   stream-archiver mapping sends 401 and 403 to its own exception, not to the degrade path
-  (`examples/stream_archiver_search.py:79-91`).
+  (`examples/stream_archiver_search.py:84-96`).
 - **Remainder.** Show it to the user. `unvectored` counts in-scope documents reachable only by
   keyword. `or_fallback` says the keyword side matched any term rather than all
  . siftd uses `engine` and `reason` and drops the other two.
