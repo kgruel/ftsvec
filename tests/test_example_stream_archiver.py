@@ -104,13 +104,13 @@ def test_search_every_field_and_scope_by_platform(setup) -> None:
     path, _transport, vectors = setup
     conn = _reader(path)
     reply = sa.search_archive(conn, vectors, "beacon")
-    assert {r["id"] for r in reply["results"]} >= {"hackernews/comment/2", "reddit/post/9"}
-    assert sa.search_archive(conn, vectors, "keeper")["results"][0]["id"] == "reddit/post/9"
+    assert {r["id"] for r in reply["results"]} >= {"hackernews:comment:2", "reddit:post:9"}
+    assert sa.search_archive(conn, vectors, "keeper")["results"][0]["id"] == "reddit:post:9"
     by_author = sa.search_archive(conn, None, "keeper")["results"][0]
-    assert (by_author["id"], by_author["matched_by"]) == ("reddit/post/9", ["keyword"])
-    assert sa.search_archive(conn, None, "maritime")["results"][0]["id"] == "reddit/post/9"
+    assert (by_author["id"], by_author["matched_by"]) == ("reddit:post:9", ["keyword"])
+    assert sa.search_archive(conn, None, "maritime")["results"][0]["id"] == "reddit:post:9"
     scoped = sa.search_archive(conn, vectors, "beacon", platform="reddit")
-    assert {r["id"] for r in scoped["results"]} <= {"reddit/post/9", "reddit/post/10"}
+    assert {r["id"] for r in scoped["results"]} <= {"reddit:post:9", "reddit:post:10"}
     assert scoped["results"][0]["highlights"] == ["Beacon", "beacon"] and scoped["note"] is None
 
 
@@ -118,18 +118,18 @@ def test_terms_match_across_fields_as_in_items_fts(setup) -> None:
     """items_fts is one row per item, so "pg harbour" (author and title) is an AND match there."""
     path, _transport, vectors = setup
     conn = _reader(path)
-    assert ftsvec.matches(ftsvec.Index(conn), "pg harbour") == {"hackernews/story/1"}
+    assert ftsvec.matches(ftsvec.Index(conn), "pg harbour") == {"hackernews:story:1"}
     for store in (None, vectors):
         reply = sa.search_archive(conn, store, "pg harbour")
         top = reply["results"][0]
-        assert top["id"] == "hackernews/story/1" and {h.lower() for h in top["highlights"]} == {"pg", "harbour"}
+        assert top["id"] == "hackernews:story:1" and {h.lower() for h in top["highlights"]} == {"pg", "harbour"}
 
 
 def test_scope_by_item_type(setup) -> None:
     path, _transport, vectors = setup
     conn = _reader(path)
     reply = sa.search_archive(conn, vectors, "beacon", item_type="comment")
-    assert [r["id"] for r in reply["results"]] == ["hackernews/comment/2"]
+    assert [r["id"] for r in reply["results"]] == ["hackernews:comment:2"]
     assert sa.search_archive(conn, vectors, "beacon", platform="reddit", item_type="comment")["results"] == []
 
 
@@ -177,7 +177,7 @@ def test_rebuilding_one_platform_leaves_the_other(setup, tmp_path: Path) -> None
         writer.execute("INSERT INTO catalog_keys VALUES ('hackernews', 'story', '3')")
     conn = _reader(path)
     assert ftsvec.matches(ftsvec.Index(conn), "harbour") == set()
-    assert ftsvec.matches(ftsvec.Index(conn), "beacon") == {"reddit/post/9"}
+    assert ftsvec.matches(ftsvec.Index(conn), "beacon") == {"reddit:post:9"}
     reply = sa.search_archive(conn, vectors, "fresh")
     assert reply["note"] == "1 items are not embedded yet; they can match by keyword only"
     transport.status = 503
@@ -323,7 +323,7 @@ class HostLifecycle(RuleBasedStateMachine):
         ix = ftsvec.Index(self.conn)
         for word in WORDS:
             want = {
-                sa.doc_id(i.platform, i.item_type, i.item_id)
+                sa.item_key(i.platform, i.item_type, i.item_id)
                 for p in PLATFORMS
                 for i in self.catalog[p].values()
                 if word in f"{i.title} {i.body} {i.keywords}".split()
@@ -342,7 +342,6 @@ _st_item_type = st.text(min_size=1).filter(lambda t: ":" not in t)
 _st_item_id = st.one_of(st.text(min_size=1), st.sampled_from(("chat:42", "a/b", "-100123:7", ":", "x:y/z")))
 
 
-@pytest.mark.xfail(strict=True, reason="item key D1: the example spells platform/item_type/item_id")
 @given(platform=_st_platform, item_type=_st_item_type, item_id=_st_item_id)
 def test_item_key_is_a_typed_reference_that_round_trips(platform: str, item_type: str, item_id: str) -> None:
     """``platform:item_type:item_id``: the platform is the prefix (split at the first ``:``), and
@@ -353,7 +352,6 @@ def test_item_key_is_a_typed_reference_that_round_trips(platform: str, item_type
     assert sa.parse_item_key(key) == (platform, item_type, item_id)
 
 
-@pytest.mark.xfail(strict=True, reason="item key D1: the example spells platform/item_type/item_id")
 @pytest.mark.parametrize(
     "parts",
     [("Reddit", "post", "1"), ("", "post", "1"), ("reddit", "", "1"), ("reddit", "a:b", "1"), ("reddit", "post", "")],
@@ -376,4 +374,4 @@ def test_the_example_runs_as_a_script() -> None:
 
     out = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, check=True).stdout
     assert "embedded: Coverage(docs=3, vectored=3" in out
-    assert '"id": "hn/story/9"' in out and '"matched_by": [' in out
+    assert '"id": "hn:story:9"' in out and '"matched_by": [' in out

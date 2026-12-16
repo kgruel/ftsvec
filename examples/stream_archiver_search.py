@@ -1,9 +1,10 @@
 """A second consumer: semantic ``search_archive`` for stream-archiver, sketched without touching it.
 
 The shapes follow stream-archiver's catalog (``common/src/stream_archiver_common/query.py``
-at e616a4b): an item is keyed by ``(platform, item_type, item_id)`` and indexes four
+at e616a4b): an item is keyed by ``(platform, item_type, item_id)``, its doc id is the item
+key ``platform:item_type:item_id`` (``item_key``), and it indexes four
 fields (title, body, author, keywords); ``catalog_keys`` lists every item of a platform;
-a rebuild purges one platform; an incremental pass replaces the dirty keys; readers open
+a rebuild replaces one platform; an incremental pass replaces the dirty keys; readers open
 the catalog ``mode=ro`` with ``row_factory = sqlite3.Row``.
 
 What the sketch keeps from stream-archiver's rules:
@@ -41,6 +42,7 @@ this index: two FTS5 tables over the same text.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -94,8 +96,27 @@ class HttpEmbedder:
         return np.array([row["embedding"] for row in body["data"]], dtype=np.float32)
 
 
-def doc_id(platform: str, item_type: str, item_id: str) -> str:
-    return f"{platform}/{item_type}/{item_id}"
+#: The platform is the prefix of a strange-loops-refined typed reference.
+_PLATFORM = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def item_key(platform: str, item_type: str, item_id: str) -> str:
+    """The item's doc id, ``platform:item_type:item_id``: a typed reference whose prefix is the
+    platform. The id is last and opaque, so a Telegram ``chat:msg`` id needs no escaping."""
+    if not _PLATFORM.fullmatch(platform):
+        raise ValueError(f"platform must match [a-z][a-z0-9-]*, got {platform!r}")
+    if not item_type or ":" in item_type:
+        raise ValueError(f"item_type must be non-empty and hold no ':', got {item_type!r}")
+    if not item_id:
+        raise ValueError("item_id must be non-empty")
+    return f"{platform}:{item_type}:{item_id}"
+
+
+def parse_item_key(key: str) -> tuple[str, str, str]:
+    """``(platform, item_type, item_id)`` from ``item_key``'s form, split at the first two ``:``."""
+    platform, _, rest = key.partition(":")
+    item_type, _, item_id = rest.partition(":")
+    return platform, item_type, item_id
 
 
 def put_item(ix: ftsvec.Index, item: Item) -> None:
@@ -103,7 +124,7 @@ def put_item(ix: ftsvec.Index, item: Item) -> None:
     fields = "\n".join(f for f in (item.title, item.body, item.author, item.keywords) if f)
     paragraphs = [p.strip() for p in item.body.split("\n\n") if p.strip()]
     prose = [ftsvec.Unit("item", t) for t in ([item.title] if item.title else []) + paragraphs]
-    ix.put(doc_id(item.platform, item.item_type, item.item_id), [ftsvec.Unit("item", fields)], ftsvec.window(prose))
+    ix.put(item_key(item.platform, item.item_type, item.item_id), [ftsvec.Unit("item", fields)], ftsvec.window(prose))
 
 
 def purge_platform(conn: sqlite3.Connection, platform: str) -> int:
@@ -111,7 +132,7 @@ def purge_platform(conn: sqlite3.Connection, platform: str) -> int:
     ix = ftsvec.Index(conn)
     keys = conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,)).fetchall()
     for item_type, item_id in keys:
-        ix.delete(doc_id(platform, item_type, item_id))
+        ix.delete(item_key(platform, item_type, item_id))
     return len(keys)
 
 
@@ -132,7 +153,7 @@ def index_items(
         dirty = conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,)).fetchall()
     for item_type, item_id in dirty:
         if (item_type, item_id) not in present:
-            ix.delete(doc_id(platform, item_type, item_id))
+            ix.delete(item_key(platform, item_type, item_id))
     for item in items:
         put_item(ix, item)
 
@@ -180,7 +201,7 @@ def search_archive(
             " WHERE (?1 IS NULL OR platform = ?1) AND (?2 IS NULL OR item_type = ?2)",
             (platform, item_type),
         )
-        scope = {doc_id(p, t, i) for p, t, i in keys}
+        scope = {item_key(p, t, i) for p, t, i in keys}
     hits, rem = ftsvec.search(ftsvec.Index(conn), query, n=limit, scope=scope, store=vectors, fusion="rrf")
     note = None
     if rem.engine == "keyword" and rem.reason != "no-store":

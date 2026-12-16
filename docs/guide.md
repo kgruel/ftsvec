@@ -331,7 +331,8 @@ The seam leaks in three places:
 stream-archiver does not use ftsvec. The worked mapping is `examples/stream_archiver_search.py`,
 run by `tests/test_example_stream_archiver.py`. The host keeps these on its side of the seam:
 
-- doc ids `platform/item_type/item_id`, one unit per item, and chunks over prose only;
+- doc ids `platform:item_type:item_id` (the item key), one unit per item, and chunks over prose
+  only;
 - `scope` from `catalog_keys` SQL;
 - an OpenAI-compatible embedder whose identity leaves out the endpoint host, so moving the
   endpoint re-embeds nothing;

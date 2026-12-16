@@ -19,6 +19,10 @@
 - `VectorStore.snapshot`, `rows_for` and `forward` are private (`_snapshot` and
   so on): the library's own read helpers, never part of the contract. `holders()`
   stays public and is documented, since finding an index to `forget` needs it.
+- The stream-archiver example's doc id is the item key
+  `platform:item_type:item_id` (`item_key`, `parse_item_key`), not
+  `platform/item_type/item_id`: a typed reference whose prefix is the platform,
+  with the id last and opaque, so ids holding `:` or `/` round-trip.
 
 ### Fixed
 
