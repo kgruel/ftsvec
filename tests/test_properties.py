@@ -15,6 +15,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from ftsvec import Chunk, Index, Unit, VectorStore, doc_vectors, matches, parse_query, search, window
+from ftsvec import store as store_mod
 from ftsvec import vectors as vectors_mod
 from ftsvec.keys import chunk_key, space_id
 from ftsvec.query import any_form, phrase, terms
@@ -401,3 +402,33 @@ def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
     emb.overrides["glow"] = np.zeros(DIM, np.float32)
     hits, rem = search(ix, "glow", store=store, fusion="rrf")
     assert [h.doc for h in hits] == ["a"] and rem.engine == "hybrid"
+
+
+@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-4: the directories a store's first write creates are not fsynced")
+@S
+@given(depth=st.integers(0, 3), write=st.sampled_from(("add", "forget", "embed_missing")))
+def test_a_store_write_makes_the_directories_it_created_durable(depth: int, write: str) -> None:
+    """Every directory the first write creates is fsynced (its entries), and so is the parent of
+    the topmost one (the entry naming it), before a row count the store commits can rely on them."""
+    seen: list[Path] = []
+    real = store_mod._fsync_dir
+    store_mod._fsync_dir = lambda path: (seen.append(Path(path)), real(path))[1]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).joinpath(*[f"r{i}" for i in range(depth)])
+            store = VectorStore(root, StubEmbedder())
+            created = [store.dir, *list(store.dir.parents)[:depth]]
+            if write == "add":
+                store.add(["harbour"], StubEmbedder().embed(["harbour"], "document"))
+            elif write == "forget":
+                store.forget("nobody")
+            else:
+                ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+                put_text(ix, "d", ["harbour"])
+                ix.embed_missing(store)
+            assert {*created, created[-1].parent} <= set(seen)
+            seen.clear()
+            store.forget("nobody")  # a later write creates nothing, and fsyncs no directory for it
+            assert seen == []
+    finally:
+        store_mod._fsync_dir = real
