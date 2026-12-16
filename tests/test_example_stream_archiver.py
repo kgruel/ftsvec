@@ -187,6 +187,42 @@ def test_rebuilding_one_platform_leaves_the_other(setup, tmp_path: Path) -> None
     assert snap is not None and snap.matrix.shape[0] == 3
 
 
+def _delete_catalog(path: Path) -> None:
+    """stream-archiver's rebuild rule for a derived database: delete it (and its WAL files)."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+@pytest.mark.xfail(strict=True, reason="LIB-01 / ROADMAP NOW-2: the deleted index's holder stays registered")
+def test_deleting_the_catalog_and_reingesting_keeps_embedding(setup, tmp_path: Path) -> None:
+    """The host deletes search.db and re-ingests: every later embed_pending must still compact."""
+    path, transport, vectors = setup
+    _delete_catalog(path)
+    _catalog(tmp_path, ITEMS)
+    calls = transport.calls
+    for _run in range(2):
+        writer = sqlite3.connect(path)
+        with writer:
+            cov = sa.embed_pending(writer, vectors)
+        assert isinstance(cov, ftsvec.Coverage) and (cov.docs, cov.vectored, cov.embedded) == (4, 4, 0)
+        assert vectors.holders() == {ftsvec.Index(writer).holder}
+        writer.close()
+    assert transport.calls == calls  # the vectors outlived the catalog: nothing paid twice
+
+
+@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-2: the incremental path deletes and re-puts unchanged items")
+def test_an_incremental_pass_over_unchanged_items_changes_nothing(setup) -> None:
+    """Dirty keys whose items did not change keep their vectors and leave generation alone."""
+    path, _transport, vectors = setup
+    writer = sqlite3.connect(path)
+    before = ftsvec.Index(writer).generation
+    reddit = [i for i in ITEMS if i.platform == "reddit"]
+    with writer:
+        sa.index_items(writer, "reddit", reddit, dirty=[(i.item_type, i.item_id) for i in reddit])
+    assert ftsvec.Index(writer).generation == before
+    assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
+
+
 def test_identity_ignores_the_endpoint_host() -> None:
     laptop = sa.HttpEmbedder(Transport(), model="bge-small", dims=384)
     homelab = sa.HttpEmbedder(Transport(), model="bge-small", dims=384)
