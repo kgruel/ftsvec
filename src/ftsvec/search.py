@@ -399,7 +399,10 @@ def matches(index: Index, q: str, *, scope: Collection[str] | None = None) -> se
 
 
 def match_units(index: Index, doc: str, phrase: str) -> list[str]:
-    """The anchors of ``doc``'s units that contain ``phrase`` literally, in unit order, each once."""
+    """The anchors of ``doc``'s units that match ``phrase`` as one FTS5 phrase, in unit order, each once.
+
+    Matching goes through the index's tokenizer, so "the harbour" matches "the harbours".
+    """
     literal = grammar.phrase(phrase)
     if literal is None or not index.present:
         return []

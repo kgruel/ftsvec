@@ -367,7 +367,7 @@ The anchors of `doc`'s units that match `phrase` as one FTS5 phrase, in the orde
 put, each once. The phrase is its words in order. Quotes and `*` are
 separators. Matching goes through the index's tokenizer (`porter unicode61
 remove_diacritics 2`), so "the harbour" matches a unit that reads "the harbours". The
-docstring's "literally" overclaims (ROADMAP.md NOW-6). Returns `[]` when `phrase` has no words,
+Returns `[]` when `phrase` has no words,
 the index is not present, or `doc` is unknown or has no units.
 
 ### `parse_query`
@@ -430,8 +430,8 @@ Groups units into chunks of about `target` estimated tokens, where a text's esti
 `ceil(len(text) / 4)`. Units are joined with a blank line. A unit over `max`
 is split at sentence, then word, boundaries, with up to `overlap` tokens carried over. Each
 piece names that unit's anchor. `max` is not a bound on the result: sentences carried as overlap
-onto a sentence just under `max` make a longer piece (399 estimated tokens at the defaults). The
-docstring's "never over max" overclaims (ROADMAP.md NOW-6). A chunk's anchors are its units'
+onto a sentence just under `max` make a longer piece (399 estimated tokens at the defaults). A
+unit of at most `max` estimated tokens is never split. A chunk's anchors are its units'
 anchors in order, each once, and its `kind` is `""`. Empty and whitespace-only units are skipped.
 `put` accepts any chunks, so `window` is optional.
 

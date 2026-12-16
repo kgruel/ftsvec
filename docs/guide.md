@@ -84,7 +84,7 @@ def plan(paragraphs: list[str]) -> tuple[list[ftsvec.Unit], list[ftsvec.Chunk]]:
 - **Chunk.** The text that gets embedded, with the anchors of the units it covers. Give each
   chunk at least one anchor, or `Hit.anchor in Hit.anchors` breaks (ROADMAP.md NOW-6).
   `window()` is a helper that makes chunks of about 256 estimated tokens. Its `max=384` is
-  not a hard bound (`window.py:17-29`, ROADMAP.md NOW-6). Build chunks yourself if your text
+  not a bound on the pieces of a split unit (`window.py:17-31`). Build chunks yourself if your text
   has better boundaries. `Chunk.kind` tags chunks for `doc_vectors(kinds=...)`. A document
   with no chunks is never embedded and counts as unvectored. Give part of
   your corpus no chunks to keep it out of the store.

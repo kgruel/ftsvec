@@ -15,10 +15,12 @@ from ftsvec.types import Chunk, Unit
 
 
 def window(units: Sequence[Unit], *, target: int = 256, max: int = 384, overlap: int = 25) -> list[Chunk]:
-    """Accumulate ``units`` into chunks of about ``target`` estimated tokens, never over ``max``.
+    """Accumulate ``units`` into chunks of about ``target`` estimated tokens.
 
-    A unit longer than ``max`` is split at sentence then word boundaries with
-    ``overlap`` tokens of carry-over; each piece names that unit's anchor. A chunk's
+    A unit of at most ``max`` estimated tokens is never split. A longer one is split at
+    sentence then word boundaries with ``overlap`` tokens of carry-over; each piece names
+    that unit's anchor. ``max`` bounds the units left whole, not the pieces: sentences
+    carried over onto a sentence just under ``max`` make a longer piece. A chunk's
     anchors are its units' anchors in order, each once. A unit that is empty or only
     whitespace has nothing to embed and is skipped (siftd skips empty exchanges).
     """

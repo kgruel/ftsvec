@@ -55,7 +55,6 @@ def test_a_keyword_only_rrf_search_can_set_or_fallback() -> None:
     assert search(ix, "harbour flour", fusion="rrf")[1].or_fallback
 
 
-@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-6: window's docstring says chunks are never over max")
 @S
 @given(
     units=st.lists(st.text(alphabet="abc .\n", max_size=1800), min_size=1, max_size=5),
@@ -80,7 +79,6 @@ def test_window_can_make_a_piece_over_max() -> None:
     assert max(estimate_tokens(c.text) for c in window([Unit("u", text)])) > 384
 
 
-@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-6: match_units' docstring says 'literally'")
 @S
 @given(base=st.sampled_from(WORDS), lead=st.sampled_from(("the", "an old")))
 def test_match_units_matches_through_the_tokenizer(base: str, lead: str) -> None:

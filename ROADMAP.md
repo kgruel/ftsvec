@@ -91,6 +91,9 @@ index searches by OR" sample)
 
 **NOW-6. Three more public claims the code does not keep.** (both; XS each; reproduced while
 checking this file)
+- **Two of three done** (CHANGELOG, Unreleased): the `window()` and `match_units` docstrings,
+  paired with properties in `tests/test_claims.py`. The anchor claim waits on the owner's
+  choice below.
 - `window()` "never over `max`": an overlap sentence carried onto a sentence
   just under `max` gives a 399-token piece at the defaults (`max=384`), in the lift from siftd
  . Fix the docstring. The lifted code stays verbatim for parity.

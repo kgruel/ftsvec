@@ -89,7 +89,7 @@ For keyword-only search, omit `store` (`ftsvec.search(ftsvec.Index(conn), "harbo
 | `VectorStore(root, embedder)` | Durable vector cache for one embedder identity: `add(texts, vectors)`, `compact(*indexes)`, `holders()`, `forget(holder)`. |
 | `search(index, q, *, n=10, scope=None, store=None, fusion="narrow")` -> `(list[Hit], Remainder)` | Top `n` documents, one hit per doc. `store=None` is keyword-only; `fusion` is `"narrow"` or `"rrf"`. |
 | `matches(index, q, *, scope=None)` -> `set[str]` | Every doc with a unit holding all query terms. Strict AND, no fallback. |
-| `match_units(index, doc, phrase)` -> `list[str]` | Anchors of `doc`'s units containing `phrase` literally, in unit order. |
+| `match_units(index, doc, phrase)` -> `list[str]` | Anchors of `doc`'s units matching `phrase` as one FTS5 phrase (through the tokenizer: "the harbour" matches "the harbours"), in unit order. |
 | `parse_query(q)` -> `str \| None` | Total query grammar. Returns `None` when `q` contains no words. |
 | `doc_vectors(index, store, docs=None, *, kinds=None)` -> `DocVectors` | Per-doc unit-norm mean vectors (with kind fallback) and vectored chunk counts. |
 | `window(units, *, target=256, max=384, overlap=25)` -> `list[Chunk]` | Token-windowing helper. Optional; callers may supply their own chunks. |
