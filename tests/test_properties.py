@@ -352,6 +352,35 @@ def test_embed_missing_coverage_matches_probe_after_forget_compact(n_docs: int, 
         assert cov.vectored == ix.coverage(store).vectored == min(n_docs, budget)
 
 
+@pytest.mark.xfail(strict=True, reason="LIB-14: embed_missing bumps generation once per 256-doc batch")
+@S
+@given(n_docs=st.integers(1, 9), batch=st.integers(1, 4), dropped=st.integers(0, 2))
+def test_embed_missing_moves_generation_at_most_once_per_call(n_docs: int, batch: int, dropped: int) -> None:
+    """A call that maps docs moves ``generation`` once, however many batches it runs: equal
+    generations mean the same reads, and only the first bump tells a cache that. The remap after
+    a compaction (which embeds nothing) included."""
+    old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            store = VectorStore(Path(d) / "v", StubEmbedder())
+            ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+            for i in range(n_docs + dropped):
+                put_text(ix, f"d{i}", [f"unique text {i}"])
+            g = ix.generation
+            ix.embed_missing(store)
+            assert ix.generation == g + 1
+            for i in range(n_docs, n_docs + dropped):
+                ix.delete(f"d{i}")
+            ix.conn.commit()
+            assert store.compact(ix) == dropped
+            g = ix.generation
+            cov = ix.embed_missing(store)
+            assert (cov.embedded, cov.vectored) == (0, n_docs)
+            assert ix.generation == g + (1 if dropped else 0)
+    finally:
+        vectors_mod._DOC_BATCH = old_batch
+
+
 def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
     emb = StubEmbedder()
     store = VectorStore(tmp_path / "v", emb)
