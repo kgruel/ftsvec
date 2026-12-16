@@ -249,7 +249,7 @@ assert store.holders() == {ix.holder}
 - `compact` is garbage collection, not erasure. A text that another index still holds keeps its
   vector.
 - After a compaction the next `embed_missing` remaps every document to the new epoch with no
-  embed calls. It bumps `generation` once per 256-document batch (157 bumps at N=40k).
+  embed calls. It bumps `generation` once, although no read changes (ROADMAP.md LATER-2).
 
 ## 10. Rebuild the index
 

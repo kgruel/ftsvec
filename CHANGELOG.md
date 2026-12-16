@@ -62,6 +62,10 @@
   terms match across fields as in `items_fts`; it scopes by `item_type`, maps
   the tool's other parameters, and commits before it compacts.
 - `embed_missing` refuses a negative `max_texts` (it embedded all texts but one).
+- `embed_missing` bumps `generation` once per call that maps docs, at the first
+  batch that does, rather than once per 256-doc batch: a remap after a
+  compaction moved it 157 times at N=40k, invalidating generation-keyed caches
+  whose results had not changed.
 - The stream-archiver example keeps working after the host deletes `search.db`
   and re-ingests: `embed_pending` forgets the replaced index's holder before it
   compacts (every later run raised `compact needs every index holding this

@@ -352,7 +352,6 @@ def test_embed_missing_coverage_matches_probe_after_forget_compact(n_docs: int, 
         assert cov.vectored == ix.coverage(store).vectored == min(n_docs, budget)
 
 
-@pytest.mark.xfail(strict=True, reason="LIB-14: embed_missing bumps generation once per 256-doc batch")
 @S
 @given(n_docs=st.integers(1, 9), batch=st.integers(1, 4), dropped=st.integers(0, 2))
 def test_embed_missing_moves_generation_at_most_once_per_call(n_docs: int, batch: int, dropped: int) -> None:
