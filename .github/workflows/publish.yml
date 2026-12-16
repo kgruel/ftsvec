@@ -21,6 +21,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # skip-existing below would turn a tag pushed without a version bump into a green
+      # run that builds the old version and uploads nothing.
+      - name: Check the tag names the project version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::ref ${GITHUB_REF_NAME} is not v${version}, the version in pyproject.toml"
+            exit 1
+          fi
+
       - uses: astral-sh/setup-uv@v7
         with:
           version: "latest"

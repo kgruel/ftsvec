@@ -42,7 +42,6 @@ def _publish_steps() -> list[str]:
     return [name or uses for name, uses in re.findall(r"^      - (?:name: (.+)|uses: (.+))$", job, re.M)]
 
 
-@pytest.mark.xfail(strict=True, reason="publish.yml has no tag/version guard")
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("tag_for", ["v{}", "{}", "v{}.post1", "v0.0.0", "main"])
 def test_publish_refuses_a_tag_that_is_not_v_plus_the_version(tag_for: str) -> None:

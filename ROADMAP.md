@@ -225,7 +225,9 @@ its hybrid search; S)
 - **Python floor** `>=3.12` (`pyproject.toml:9`) with `numpy>=2.0`. stream-archiver declares
   `>=3.11` throughout.
 - **Publish state: unverified.** `.github/workflows/publish.yml` publishes on a `v*` tag after
-  CI. Whether 0.1.0 reached PyPI was not checked. siftd's local editable dependency cannot
+  CI. Its publish job now fails first unless the ref is `v` plus `project.version`
+  (`tests/test_release.py`), since `skip-existing: true` would turn a tag pushed without a
+  version bump into a green run that uploads nothing. Whether 0.1.0 reached PyPI was not checked. siftd's local editable dependency cannot
   resolve in CI either way.
 - **Docs.** `tests/test_docs.py` runs every runnable block in [docs/guide.md](docs/guide.md) and
   the README quickstart. It keeps [docs/api.md](docs/api.md) naming exactly `__all__` and the
