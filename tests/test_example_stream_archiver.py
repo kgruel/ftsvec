@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hypothesis import settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
@@ -333,6 +333,34 @@ class HostLifecycle(RuleBasedStateMachine):
 
 TestHostLifecycle = HostLifecycle.TestCase
 TestHostLifecycle.settings = settings(max_examples=30, stateful_step_count=12, deadline=None)
+
+
+#: strange-loops-refined's typed-reference prefix: the platform is the prefix of every item key.
+PREFIX = r"[a-z][a-z0-9-]*"
+_st_platform = st.from_regex(rf"\A{PREFIX}\Z")
+_st_item_type = st.text(min_size=1).filter(lambda t: ":" not in t)
+_st_item_id = st.one_of(st.text(min_size=1), st.sampled_from(("chat:42", "a/b", "-100123:7", ":", "x:y/z")))
+
+
+@pytest.mark.xfail(strict=True, reason="item key D1: the example spells platform/item_type/item_id")
+@given(platform=_st_platform, item_type=_st_item_type, item_id=_st_item_id)
+def test_item_key_is_a_typed_reference_that_round_trips(platform: str, item_type: str, item_id: str) -> None:
+    """``platform:item_type:item_id``: the platform is the prefix (split at the first ``:``), and
+    the value is opaque past it, so a Telegram ``chat:msg`` id needs no escaping."""
+    key = sa.item_key(platform, item_type, item_id)
+    assert key.partition(":")[0] == platform
+    assert key == f"{platform}:{item_type}:{item_id}"
+    assert sa.parse_item_key(key) == (platform, item_type, item_id)
+
+
+@pytest.mark.xfail(strict=True, reason="item key D1: the example spells platform/item_type/item_id")
+@pytest.mark.parametrize(
+    "parts",
+    [("Reddit", "post", "1"), ("", "post", "1"), ("reddit", "", "1"), ("reddit", "a:b", "1"), ("reddit", "post", "")],
+)
+def test_item_key_refuses_parts_that_would_not_round_trip(parts: tuple[str, str, str]) -> None:
+    with pytest.raises(ValueError):
+        sa.item_key(*parts)
 
 
 def test_identity_ignores_the_endpoint_host() -> None:
