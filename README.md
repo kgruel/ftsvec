@@ -20,8 +20,8 @@ what its list could not cover.
   `Hit.cosine`.
 - **Honest `Remainder` reporting.** Every search returns `(hits, remainder)`
   stating which engine ran, why vector search degraded (`no-store`,
-  `no-vectors`, or `embedder-unavailable`), how many in-scope documents lack
-  vectors, and whether keyword search fell back to OR.
+  `no-vectors`, or `embedder-unavailable`), how many in-scope documents it
+  could reach only by keyword, and whether keyword search fell back to OR.
 
 ## Install
 
@@ -84,7 +84,7 @@ For keyword-only search, omit `store` (`ftsvec.search(ftsvec.Index(conn), "harbo
 | `Index.put(doc, units, chunks)`, `Index.delete(doc)` | Whole-doc replace or delete in O(doc), inside the caller's transaction. |
 | `Index.embed_missing(store, *, max_texts=None)` -> `Coverage` | Maps docs to vectors in `store`'s space, embedding only missing chunk texts. |
 | `Index.coverage(store)` -> `Coverage` | Read-only count of total and vector-reachable docs; never writes or embeds. |
-| `Index.hashes()`, `Index.generation` | Chunk text keys referenced by the index, and a change counter bumped on writes that alter reads. |
+| `Index.hashes()`, `Index.generation` | Chunk text keys referenced by the index, and a change counter. Writes that alter a read bump it, and so does an `embed_missing` that only remaps docs after a compaction. |
 | `drop(conn)` | Removes all index tables and triggers as one unit. |
 | `VectorStore(root, embedder)` | Durable vector cache for one embedder identity: `add(texts, vectors)`, `compact(*indexes)`, `holders()`, `forget(holder)`. |
 | `search(index, q, *, n=10, scope=None, store=None, fusion="narrow")` -> `(list[Hit], Remainder)` | Top `n` documents, one hit per doc. `store=None` is keyword-only; `fusion` is `"narrow"` or `"rrf"`. |
@@ -119,6 +119,17 @@ keyword recall fell back to OR.
 See [DESIGN.md](https://github.com/kgruel/ftsvec/blob/main/DESIGN.md) for the
 query grammar, fusion and deepening semantics, on-disk formats, compaction and
 two-database snapshot concurrency, local invariants, and scope boundaries.
+
+## Documentation
+
+- [docs/guide.md](https://github.com/kgruel/ftsvec/blob/main/docs/guide.md):
+  adopt ftsvec in an application, task by task, with guarantees and pitfalls.
+- [docs/api.md](https://github.com/kgruel/ftsvec/blob/main/docs/api.md): every
+  public name, with signature, errors and guarantees.
+- [ROADMAP.md](https://github.com/kgruel/ftsvec/blob/main/ROADMAP.md): known
+  defects, next work, deferred items and non-goals.
+
+`tests/test_docs.py` runs the guide's samples and this README's quickstart.
 
 ## License
 

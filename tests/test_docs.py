@@ -1,0 +1,81 @@
+"""The docs defend themselves: their samples run, docs/api.md names exactly the public surface,
+and no Markdown file in the repo names a path on one machine.
+
+``ILLUSTRATIVE`` may only shrink, like the allowlists in test_ratchets.py: a python block in the
+guide that does not run is a reviewed exception, never a default.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import ftsvec
+
+ROOT = Path(__file__).parent.parent
+DOCS = ROOT / "docs"
+RUNNABLE = "```python runnable"
+#: Opening lines of python blocks in docs/guide.md that are allowed not to run. Shrink-only.
+ILLUSTRATIVE: set[str] = set()
+#: Any fence that GitHub renders as Python (``py`` or ``python``), so a sample cannot leave the
+#: runnable check by a shorter tag.
+_BLOCK = re.compile(r"^(```py(?:thon)?(?:[ \t][^\n]*)?)\n(.*?)^```$", re.M | re.S)
+_HEADING = re.compile(r"^(#{3,4}) `([\w.]+)`", re.M)
+
+
+def _blocks(path: Path) -> list[tuple[str, int, str]]:
+    """``(fence, line, code)`` for every python block, in document order."""
+    text = path.read_text()
+    return [(m.group(1), text.count("\n", 0, m.start()) + 1, m.group(2)) for m in _BLOCK.finditer(text)]
+
+
+def _run_in_order(path: Path, blocks: list[tuple[str, int, str]]) -> None:
+    """One namespace, document order: later samples use what earlier ones define."""
+    namespace: dict[str, object] = {"__name__": path.stem}
+    for _fence, line, code in blocks:
+        exec(compile(code, f"{path.relative_to(ROOT)}:{line}", "exec"), namespace)
+
+
+def test_every_python_block_in_the_guide_is_runnable() -> None:
+    blocks = _blocks(DOCS / "guide.md")
+    assert blocks, "no python blocks found: has the fence changed?"
+    idle = {code.splitlines()[0] for fence, _line, code in blocks if fence != RUNNABLE}
+    assert idle <= ILLUSTRATIVE, idle - ILLUSTRATIVE
+
+
+@pytest.mark.parametrize("doc", ["docs/guide.md", "README.md"])
+def test_samples_run_in_a_fresh_directory(doc: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guide's runnable blocks, and every python block of the README (its quickstart)."""
+    monkeypatch.chdir(tmp_path)
+    blocks = _blocks(ROOT / doc)
+    assert blocks, f"no python blocks in {doc}"
+    _run_in_order(ROOT / doc, [b for b in blocks if doc == "README.md" or b[0] == RUNNABLE])
+
+
+def test_api_reference_names_exactly_the_public_surface() -> None:
+    """Every name in ``__all__`` has a ``### `name` `` heading in docs/api.md, and nothing else does;
+    the same for the public members of ``Index`` and ``VectorStore`` under ``#### `Class.member` ``."""
+    headings = _HEADING.findall((DOCS / "api.md").read_text())
+    assert {name for level, name in headings if level == "###"} == set(ftsvec.__all__)
+    for cls in (ftsvec.Index, ftsvec.VectorStore):
+        documented = {
+            name.split(".", 1)[1] for level, name in headings if level == "####" and name.startswith(f"{cls.__name__}.")
+        }
+        assert documented == {name for name in vars(cls) if not name.startswith("_")}, cls.__name__
+
+
+#: Paths that name one machine: an absolute home directory, or a scratchpad directory as a path component.
+_LOCAL_PATH = re.compile(r"/home/|/Users/|/scratchpad\b|\bscratchpad/")
+
+
+def test_no_markdown_file_names_a_local_path() -> None:
+    """Every tracked or new (not ignored) Markdown file, so a leak fails before its first commit."""
+    git = ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"]
+    out = subprocess.run(git, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    listed = [ROOT / p for p in out.splitlines() if (ROOT / p).exists()]
+    assert listed, "git listed no Markdown files"
+    leaks = {str(p.relative_to(ROOT)): m.group() for p in listed if (m := _LOCAL_PATH.search(p.read_text()))}
+    assert not leaks, leaks

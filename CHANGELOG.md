@@ -10,6 +10,9 @@
   vector. A host's similarity threshold reads it; `score` is list-local.
 - `CompactionContention`: public exception raised when compactions keep
   overtaking a read across all retry attempts (replaces plain `RuntimeError`).
+- `docs/guide.md`, `docs/api.md` (every public name) and `ROADMAP.md`.
+  `tests/test_docs.py` runs the guide's samples and the README quickstart, and
+  checks that `docs/api.md` and `__all__` name the same things.
 
 ### Changed
 
@@ -38,9 +41,14 @@
 - `VectorStore.compact` reads the holders and the indexes' text keys under the
   store's write lock, so a holder registering or a vector landing mid-compaction
   is no longer dropped. `forget` documents when a holder outlives its index.
-- The README's "deepening only ever appends" is scoped to narrow; RRF's
+- DESIGN.md's "deepening only ever appends" is scoped to narrow; RRF's
   deepening may reorder the docs it held.
-- The OR fallback is decided on the whole index alone, as the README states:
+- DESIGN.md's "changing `n` never changes the leading hits" is scoped to
+  keyword-only search: a narrow search's vector pool is `3n` chunks deep.
+- The README says `unvectored` counts docs reachable only by keyword (a
+  keyword-only search counts every doc in scope), and that remaps after a
+  compaction bump `generation`.
+- The OR fallback is decided on the whole index alone, as DESIGN.md states:
   it no longer depends on `n`, so a keyword search's first hits no longer change
   with `n`, and a degraded narrow search matches the same form as a healthy one.
 - A hit's `anchor` is always one of its `anchors`. A narrow hit paired the doc's
@@ -68,7 +76,9 @@
 
 ## [0.1.0] - unreleased
 
-First version, built from siftd at `692be278` (see the README's Provenance section).
+First version, built from siftd at `692be278`. Code taken from siftd names its
+source in a comment or docstring: `window.py`, `rank.py`, `store.py`,
+`search.py`, and `vectors.py`'s `doc_vectors`.
 
 ### Added
 
@@ -93,7 +103,7 @@ First version, built from siftd at `692be278` (see the README's Provenance secti
     on `(doc id, chunk ord)`.
   - `Remainder` reports what ran and what the list could not cover.
 - `matches()` filters by strict AND.
-- `match_units()` returns a doc's units matching a phrase, in chronological order.
+- `match_units()` returns a doc's units matching a phrase, in unit order.
 - `parse_query()` is a total query grammar: `word`, `word*`, `"phrase"` and
   `"phrase"*`.
 - `doc_vectors()` returns per-doc mean vectors with a kind fallback and chunk

@@ -24,8 +24,9 @@ words, and every string it returns is accepted by FTS5.
 Terms are ANDed. Narrow and keyword-only search fall back to OR only when AND
 finds fewer than 10 documents across the whole index; neither `scope` nor `n`
 enters that decision, so tightening a scope never widens AND into OR and
-changing `n` never changes the leading hits. RRF's keyword list is AND-only and
-never triggers `or_fallback`.
+changing `n` never changes a keyword-only search's leading hits. (A narrow
+search's leading hits can change with `n`: its vector pool is `3n` chunks deep.)
+RRF's keyword list is AND-only and never triggers `or_fallback`.
 
 ## Fusion and Remainder
 
@@ -148,8 +149,9 @@ space under the caller's `root`:
   24 bytes of zero padding. Unit-norm little-endian `float32` rows follow.
 - **Crash safety:** writers acquire `BEGIN IMMEDIATE` on `space.sqlite` before
   touching `vectors.<epoch>.f32`, truncate any uncommitted tail to
-  `48 + rows * dim * 4`, append, `fsync` (plus directory `fsync` on creation),
-  then commit `rows`. Readers map only committed rows and never write.
+  `48 + rows * dim * 4`, append, `fsync` (plus an `fsync` of the space
+  directory when the file is created), then commit `rows`. Readers map only
+  committed rows and never write.
 - **Format evolution:** a store format change ships a converter rather than
   forcing a re-embed.
 
