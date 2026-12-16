@@ -229,9 +229,9 @@ conn.commit()
 To reconcile a partition (one platform, one device), re-put every document you extracted and
 delete only the ids that are gone. Deleting and re-putting unchanged documents drops their row
 maps. They read as unvectored until the next `embed_missing`,
-and `generation` moves twice. The stream-archiver example's incremental path does exactly that
-(`examples/stream_archiver_search.py:122-126`; ROADMAP.md NOW-2). `delete` never touches the
-store. A deleted document's vectors stay until `compact`.
+and `generation` moves twice. The stream-archiver example's `index_items` shows the
+reconciliation. `delete` never touches the store. A deleted document's vectors stay until
+`compact`.
 
 ## 9. Compact, and keep the holders honest
 
@@ -343,8 +343,9 @@ run by `tests/test_example_stream_archiver.py`. The host keeps these on its side
 
 Two gates come first. stream-archiver's own hybrid-search work ships its own `EmbeddingCache`,
 so ftsvec may at most supply optional storage and scoring, not `search()`. Its Python floor is
-`>=3.11` against ftsvec's `>=3.12`. The example also has a defect on stream-archiver's rebuild
-path (ROADMAP.md NOW-2).
+`>=3.11` against ftsvec's `>=3.12`. The example forgets the replaced holder after
+stream-archiver's rebuild (deleting `search.db` and re-ingesting), which is valid because its
+store serves one index (section 10).
 
 ## Pitfalls
 
@@ -578,7 +579,9 @@ assert dv.vectors[dv.ids.index("beta")].tolist() == [0.0, 0.0, 1.0, 0.0]  # root
   degrading.
 - **Replay your host's lifecycle, not only the API.** Delete the database and re-ingest,
   rebuild one partition, prune one, roll a transaction back after `embed_missing`. The
-  stream-archiver example's test did not, which is how the defect in ROADMAP.md NOW-2 shipped.
+  stream-archiver example's test did not, and the example shipped a defect on the host's rebuild
+  path. Its test now replays that lifecycle as a Hypothesis state machine
+  (`tests/test_example_stream_archiver.py`, `HostLifecycle`).
 - **Read through `mode=ro` connections** in tests, as production readers do
   (`tests/test_example_stream_archiver.py:79-82`).
 - **Check your scope builder with the scope law:** `matches(ix, q, scope=s) == matches(ix, q) &

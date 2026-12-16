@@ -15,6 +15,9 @@ What the sketch keeps from stream-archiver's rules:
   way a platform's latch does.
 * **Per-platform rebuilds.** ``purge_platform`` deletes the platform's docs by reading the
   host's own ``catalog_keys`` before the host purges them; nothing else is touched.
+* **Deleting ``search.db`` and re-ingesting** is how the host rebuilds a derived database.
+  The new index draws a new holder, so ``embed_pending`` forgets the replaced one before it
+  compacts (one index per store; with two, record the live holders instead).
 
 The space identity leaves out the endpoint's host: the same model served from a laptop
 or a homelab is one space, so moving the endpoint re-embeds nothing.
@@ -115,12 +118,20 @@ def purge_platform(conn: sqlite3.Connection, platform: str) -> int:
 def index_items(
     conn: sqlite3.Connection, platform: str, items: Iterable[Item], *, dirty: Iterable[tuple[str, str]] | None = None
 ) -> None:
-    """Runs inside index_platform's catalog transaction. ``dirty=None`` is a rebuild."""
+    """Runs inside index_platform's catalog transaction. ``dirty=None`` is a rebuild.
+
+    ``put`` replaces a doc whole and leaves an unchanged one alone, so only the keys that are
+    gone are deleted: the platform's ``catalog_keys`` on a rebuild, the ``dirty`` keys on an
+    incremental pass. Deleting an item that is put again would drop its row maps (it reads as
+    unvectored until the next ``embed_pending``) and move ``generation`` twice.
+    """
     ix = ftsvec.Index.ensure_schema(conn)
+    items = list(items)
+    present = {(item.item_type, item.item_id) for item in items}
     if dirty is None:
-        purge_platform(conn, platform)
-    else:
-        for item_type, item_id in dirty:
+        dirty = conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,)).fetchall()
+    for item_type, item_id in dirty:
+        if (item_type, item_id) not in present:
             ix.delete(doc_id(platform, item_type, item_id))
     for item in items:
         put_item(ix, item)
@@ -143,7 +154,12 @@ def embed_pending(conn: sqlite3.Connection, vectors: ftsvec.VectorStore) -> ftsv
         conn.commit()  # keep the rows mapped before the outage
         return f"embedding paused: {exc}"
     conn.commit()
-    vectors.compact(ftsvec.Index(conn))  # drop vectors of edited or purged items
+    ix = ftsvec.Index(conn)
+    # This store serves one index, so any other holder is an index the host replaced (it
+    # deleted search.db and re-ingested). compact refuses while one is registered.
+    for replaced in vectors.holders() - {ix.holder}:
+        vectors.forget(replaced)
+    vectors.compact(ix)  # drop vectors of edited or purged items
     return coverage
 
 

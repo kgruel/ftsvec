@@ -58,6 +58,12 @@
   terms match across fields as in `items_fts`; it scopes by `item_type`, maps
   the tool's other parameters, and commits before it compacts.
 - `embed_missing` refuses a negative `max_texts` (it embedded all texts but one).
+- The stream-archiver example keeps working after the host deletes `search.db`
+  and re-ingests: `embed_pending` forgets the replaced index's holder before it
+  compacts (every later run raised `compact needs every index holding this
+  space`). Its incremental and rebuild paths delete only the items that are
+  gone, so unchanged items keep their row maps and `generation`. Its test
+  replays the host's lifecycle as a Hypothesis state machine.
 - A search whose scope holds no doc no longer embeds the query.
 - Snippets fall back to no marks when a unit holds every sentinel candidate
   (it raised), and `window()` skips blank units (it made a whitespace chunk).

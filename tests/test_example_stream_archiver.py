@@ -8,12 +8,17 @@ HTTP transport that records every call so the no-retry rule can be checked.
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
 import ftsvec
 
@@ -193,7 +198,6 @@ def _delete_catalog(path: Path) -> None:
         Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
-@pytest.mark.xfail(strict=True, reason="LIB-01 / ROADMAP NOW-2: the deleted index's holder stays registered")
 def test_deleting_the_catalog_and_reingesting_keeps_embedding(setup, tmp_path: Path) -> None:
     """The host deletes search.db and re-ingests: every later embed_pending must still compact."""
     path, transport, vectors = setup
@@ -210,7 +214,6 @@ def test_deleting_the_catalog_and_reingesting_keeps_embedding(setup, tmp_path: P
     assert transport.calls == calls  # the vectors outlived the catalog: nothing paid twice
 
 
-@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-2: the incremental path deletes and re-puts unchanged items")
 def test_an_incremental_pass_over_unchanged_items_changes_nothing(setup) -> None:
     """Dirty keys whose items did not change keep their vectors and leave generation alone."""
     path, _transport, vectors = setup
@@ -221,6 +224,115 @@ def test_an_incremental_pass_over_unchanged_items_changes_nothing(setup) -> None
         sa.index_items(writer, "reddit", reddit, dirty=[(i.item_type, i.item_id) for i in reddit])
     assert ftsvec.Index(writer).generation == before
     assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
+
+
+PLATFORMS = ("hackernews", "reddit")
+WORDS = ("harbour", "beacon", "lantern", "flour", "keeper")
+_st_text = st.lists(st.sampled_from(WORDS), max_size=3).map(" ".join)
+_st_key = st.tuples(st.sampled_from(("story", "comment")), st.sampled_from(("1", "2", "3")))
+
+
+def _st_items(platform: str) -> st.SearchStrategy[dict[tuple[str, str], sa.Item]]:
+    return st.dictionaries(_st_key, st.tuples(_st_text, _st_text, _st_text), max_size=4).map(
+        lambda d: {k: sa.Item(platform, *k, title=t, body=b, keywords=w) for k, (t, b, w) in d.items()}
+    )
+
+
+class HostLifecycle(RuleBasedStateMachine):
+    """stream-archiver's lifecycle around the example: per-platform rebuilds, incremental passes,
+    prunes, deleting search.db and re-ingesting, and embed_pending at the end of each ingest.
+
+    After every embed_pending: it returned Coverage (never raised), every item with prose is
+    vectored, the live index is the store's only holder, and compaction left exactly the
+    index's texts in the store. Throughout: the index holds exactly the catalog's items.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.path = self.tmp / "search.db"
+        self.vectors = sa.store(self.tmp, sa.HttpEmbedder(Transport(), model="m", dims=32))
+        self.catalog: dict[str, dict[tuple[str, str], sa.Item]] = {p: {} for p in PLATFORMS}
+        self.conn = self._open()
+
+    def teardown(self) -> None:
+        self.conn.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _open(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path)
+        conn.execute("CREATE TABLE IF NOT EXISTS catalog_keys (platform TEXT, item_type TEXT, item_id TEXT)")
+        conn.commit()
+        return conn
+
+    def _ingest(self, platform: str, items: dict, *, dirty: set | None = None) -> None:
+        """One index_platform transaction: the example's index writes, then the host's catalog."""
+        with self.conn:
+            if dirty is None:
+                sa.index_items(self.conn, platform, items.values())
+            else:
+                sa.index_items(self.conn, platform, [items[k] for k in dirty if k in items], dirty=dirty)
+            self.conn.execute("DELETE FROM catalog_keys WHERE platform = ?", (platform,))
+            self.conn.executemany("INSERT INTO catalog_keys VALUES (?, ?, ?)", [(platform, *k) for k in items])
+        self.catalog[platform] = items
+
+    @initialize(hn=_st_items("hackernews"), reddit=_st_items("reddit"))
+    def first_ingest(self, hn: dict, reddit: dict) -> None:
+        self._ingest("hackernews", hn)
+        self._ingest("reddit", reddit)
+
+    @rule(data=st.data(), platform=st.sampled_from(PLATFORMS))
+    def rebuild_platform(self, data: st.DataObject, platform: str) -> None:
+        self._ingest(platform, data.draw(_st_items(platform)))
+
+    @rule(data=st.data(), platform=st.sampled_from(PLATFORMS), removed=st.sets(_st_key, max_size=2))
+    def incremental_pass(self, data: st.DataObject, platform: str, removed: set) -> None:
+        changed = data.draw(_st_items(platform))
+        items = {k: v for k, v in self.catalog[platform].items() if k not in removed} | changed
+        self._ingest(platform, items, dirty=set(changed) | removed)
+
+    @rule(platform=st.sampled_from(PLATFORMS))
+    def prune_platform(self, platform: str) -> None:
+        with self.conn:
+            sa.purge_platform(self.conn, platform)
+            self.conn.execute("DELETE FROM catalog_keys WHERE platform = ?", (platform,))
+        self.catalog[platform] = {}
+
+    @rule()
+    def delete_catalog_and_reingest(self) -> None:
+        self.conn.close()
+        _delete_catalog(self.path)
+        self.conn = self._open()
+        for platform in PLATFORMS:
+            self._ingest(platform, self.catalog[platform])
+
+    @rule()
+    def embed_pending(self) -> None:
+        with self.conn:
+            cov = sa.embed_pending(self.conn, self.vectors)
+        items = [i for p in PLATFORMS for i in self.catalog[p].values()]
+        assert isinstance(cov, ftsvec.Coverage), cov
+        assert (cov.docs, cov.vectored) == (len(items), sum(bool((i.title + i.body).strip()) for i in items))
+        ix = ftsvec.Index(self.conn)
+        assert self.vectors.holders() == {ix.holder}
+        snap = self.vectors._snapshot()
+        assert (0 if snap is None else snap.matrix.shape[0]) == len(ix.hashes())
+
+    @invariant()
+    def index_holds_the_catalog(self) -> None:
+        ix = ftsvec.Index(self.conn)
+        for word in WORDS:
+            want = {
+                sa.doc_id(i.platform, i.item_type, i.item_id)
+                for p in PLATFORMS
+                for i in self.catalog[p].values()
+                if word in f"{i.title} {i.body} {i.keywords}".split()
+            }
+            assert ftsvec.matches(ix, word) == want, word
+
+
+TestHostLifecycle = HostLifecycle.TestCase
+TestHostLifecycle.settings = settings(max_examples=30, stateful_step_count=12, deadline=None)
 
 
 def test_identity_ignores_the_endpoint_host() -> None:

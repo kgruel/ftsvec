@@ -41,6 +41,10 @@ future port), or both.
 
 **NOW-2. The stream-archiver example fails forever after the host's own rebuild rule.** (SA; S;
 this pass)
+- **Done** (CHANGELOG, Unreleased). `embed_pending` forgets every holder but the live one
+  before it compacts, `index_items` deletes only the keys that are gone, and
+  `tests/test_example_stream_archiver.py` replays the host lifecycle as a state machine
+  (`HostLifecycle`). The text below is the defect as found.
 - Scenario: run `index_items` and `embed_pending`, delete `search.db` (stream-archiver rebuilds a
   derived database by deleting it and re-ingesting), then run both again. The second
   `embed_pending` raises `ValueError: compact needs every index holding this space` at
