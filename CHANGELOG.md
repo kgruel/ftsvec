@@ -62,6 +62,9 @@
   terms match across fields as in `items_fts`; it scopes by `item_type`, maps
   the tool's other parameters, and commits before it compacts.
 - `embed_missing` refuses a negative `max_texts` (it embedded all texts but one).
+- `Remainder`'s docstring and DESIGN.md scope "RRF never sets `or_fallback`" to a
+  hybrid RRF search: a keyword-only search (no store, or degraded) runs the OR
+  fallback whatever `fusion` says.
 - `embed_missing` bumps `generation` once per call that maps docs, at the first
   batch that does, rather than once per 256-doc batch: a remap after a
   compaction moved it 157 times at N=40k, invalidating generation-keyed caches

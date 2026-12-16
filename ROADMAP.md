@@ -62,6 +62,8 @@ this pass)
 
 **NOW-3. `Remainder`'s docstring overclaims `or_fallback`.** (both; XS; the guide's "A small
 index searches by OR" sample)
+- **Done** (CHANGELOG, Unreleased). The docstring and DESIGN.md scope the claim to hybrid RRF;
+  `tests/test_claims.py` pairs it with a property.
 - `src/ftsvec/types.py:108-109` says "RRF's keyword list is AND only, so it never sets this."
   But `search(..., store=None, fusion="rrf")` and a degraded rrf search run the keyword path, OR
   fallback included. DESIGN.md is consistent

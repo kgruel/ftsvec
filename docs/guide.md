@@ -362,8 +362,7 @@ assert rem.or_fallback and len(hits) == 3
 
 **`fusion="rrf"` does not make a keyword-only search strict.** With `store=None`, or once a
 hybrid search degrades, the keyword path runs whatever `fusion` says, OR fallback included (see
-the sample above). The `types.py:108-109` docstring says otherwise (ROADMAP.md NOW-3). Use
-`matches` when you need AND.
+the sample above). Use `matches` when you need AND.
 
 **`narrow` is bounded by keyword recall.** When any keyword hit falls in scope, narrow ranks
 only the recalled documents. A query with one keyword hit returns one

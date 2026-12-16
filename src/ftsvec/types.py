@@ -106,7 +106,8 @@ class Remainder:
     those with no vectors in the store's space, or every doc in scope when ``engine``
     is ``"keyword"``. ``or_fallback`` says the keyword side matched any term rather
     than all: AND found fewer than 10 docs in the whole index, whatever ``n`` and
-    the scope. RRF's keyword list is AND only, so it never sets this.
+    the scope. A hybrid RRF search never sets this; its keyword list is AND only.
+    A keyword-only search (no store, or degraded) can, whatever ``fusion`` says.
     """
 
     engine: Literal["hybrid", "keyword"]

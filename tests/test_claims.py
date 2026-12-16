@@ -30,7 +30,6 @@ def _said(obj: object) -> str:
     return " ".join((obj.__doc__ or "").split())
 
 
-@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-3: the docstring says RRF never sets or_fallback")
 @S
 @given(
     docs=st.lists(st.lists(st.sampled_from(WORDS), min_size=1, max_size=3).map(" ".join), min_size=1, max_size=6),

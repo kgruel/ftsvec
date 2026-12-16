@@ -26,7 +26,8 @@ finds fewer than 10 documents across the whole index; neither `scope` nor `n`
 enters that decision, so tightening a scope never widens AND into OR and
 changing `n` never changes a keyword-only search's leading hits. (A narrow
 search's leading hits can change with `n`: its vector pool is `3n` chunks deep.)
-RRF's keyword list is AND-only and never triggers `or_fallback`.
+A hybrid RRF search's keyword list is AND-only and never triggers `or_fallback`; a
+keyword-only search runs the OR fallback whatever `fusion` says.
 
 ## Fusion and Remainder
 

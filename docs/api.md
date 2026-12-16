@@ -490,7 +490,7 @@ anchors in order, each once, and its `kind` is `""`. Empty and whitespace-only u
 `Remainder` makes location claims, not verdicts. A search degraded when
 `engine == "keyword" and reason != "no-store"`. `or_fallback` stays `False` in a hybrid RRF
 search, whose keyword list is AND only. Keyword-only and degraded searches can set it whatever
-`fusion` says. The docstring at `types.py:108-109` overclaims (ROADMAP.md NOW-3).
+`fusion` says.
 
 ### `Embedder`
 
