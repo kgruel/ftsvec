@@ -404,7 +404,6 @@ def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
     assert [h.doc for h in hits] == ["a"] and rem.engine == "hybrid"
 
 
-@pytest.mark.xfail(strict=True, reason="ROADMAP NOW-4: the directories a store's first write creates are not fsynced")
 @S
 @given(depth=st.integers(0, 3), write=st.sampled_from(("add", "forget", "embed_missing")))
 def test_a_store_write_makes_the_directories_it_created_durable(depth: int, write: str) -> None:

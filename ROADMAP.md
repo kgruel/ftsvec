@@ -73,6 +73,9 @@ index searches by OR" sample)
   `fusion` would then change a keyword-only search.
 
 **NOW-4. Directory creation is not made durable.** (both; S; this pass, location claim)
+- **Done** (CHANGELOG, Unreleased). The first write fsyncs each directory it created and the
+  parent of the topmost one (`tests/test_properties.py`). Still not measured: whether the
+  unfixed path lost an entry on any filesystem.
 - `VectorStore._write` creates `<root>/<space>/` with `mkdir(parents=True)`
   and fsyncs no parent. The space directory is fsynced when a vectors
   file is created and after compaction.

@@ -70,6 +70,9 @@
   and the README say the phrase matches through the tokenizer, not literally.
 - A write through an `Index` built before `ensure_schema` says that the handle
   saw no index when it was built, rather than that the database has none.
+- A store's first write fsyncs every directory it creates and the parent of the
+  topmost one, so a power loss cannot drop the new space directory's entry
+  while `space.sqlite` holds a committed row count.
 - `embed_missing` bumps `generation` once per call that maps docs, at the first
   batch that does, rather than once per 256-doc batch: a remap after a
   compaction moved it 157 times at N=40k, invalidating generation-keyed caches

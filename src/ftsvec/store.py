@@ -215,7 +215,7 @@ class VectorStore:
 
     def _write(self) -> sqlite3.Connection:
         """A write connection with the store's schema, inside ``BEGIN IMMEDIATE``."""
-        self.dir.mkdir(parents=True, exist_ok=True)
+        _make_dirs(self.dir)
         conn = sqlite3.connect(self._db, isolation_level=None)
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -397,6 +397,22 @@ def _oldest_epoch(index: Index, space: str) -> int | None:
     if not index.present:
         return None
     return index.conn.execute("SELECT MIN(epoch) FROM searchidx_vrows WHERE space = ?", (space,)).fetchone()[0]
+
+
+def _make_dirs(path: Path) -> None:
+    """``mkdir -p`` that makes what it created durable: each new directory is fsynced, so its
+    entries survive, and so is the parent of the topmost, so the entry naming it does. Costs a
+    stat when ``path`` exists."""
+    created = []
+    while not path.exists():
+        created.append(path)
+        path = path.parent
+    if not created:
+        return
+    created[0].mkdir(parents=True, exist_ok=True)
+    for new in created:
+        _fsync_dir(new)
+    _fsync_dir(created[-1].parent)
 
 
 def _fsync_dir(path: Path) -> None:

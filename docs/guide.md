@@ -286,7 +286,7 @@ Holders stay random on purpose, so two indexes that share a store never draw the
 | Transactions | Never calls `commit()`. `ensure_schema` and `drop` land whole. | Commit. Size transactions: `embed_missing` holds yours until you commit. |
 | Reads | Reads write to neither database. All but `Index(conn)` read one snapshot (`DESIGN.md:185-190`). | Open readers `mode=ro`. Build an `Index` per read. |
 | Write cost | Every `put` and `delete` statement is keyed on the doc (`tests/test_writes_are_per_doc.py`). | Re-put rather than delete and re-put. |
-| Paid vectors | `embed_missing` embeds each missing text once per call. Appends are fsynced before the row count commits. | An identity that names model, prefix and dimensions. One store root per identity per index, never emptied under a live index (ROADMAP.md NOW-1, NOW-4). |
+| Paid vectors | `embed_missing` embeds each missing text once per call. Appends are fsynced before the row count commits. | An identity that names model, prefix and dimensions. One store root per identity per index, never emptied under a live index (ROADMAP.md NOW-1). |
 | Degrading | Only `EmbedderUnavailable` degrades. `Remainder` says what ran and why. | Map transient failures to it. Retries, latches, rate limits. Show the `Remainder`. |
 | Ranking | Fixed constants. Deterministic ties. Scores never rise along a list. `Hit.anchor in Hit.anchors` for chunks with an anchor (ROADMAP.md NOW-6). | A floor on `Hit.cosine`. An empty-query guard (`parse_query(q) is None`). The fusion choice. At least one anchor per chunk. |
 | Filters | `scope` is honoured exactly. The OR decision ignores `scope` and `n`. | Build `scope` from your tables. |
