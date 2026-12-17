@@ -653,9 +653,9 @@ def test_each_release_tag_has_a_heading() -> None:
 # --- README.md links -------------------------------------------------------------------------------
 
 _LINK = re.compile(
-    r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"  # [text](url) and ![alt](url)
+    r"\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"  # [text](url "title")
     r"|^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?"  # [label]: url
-    r"|\b(?:href|src)=\"([^\"]+)\"",  # HTML
+    r"|\b(?:href|src)=(?:\"([^\"]+)\"|'([^']+)')",  # HTML
     re.M,
 )
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -669,9 +669,10 @@ def _repository() -> str:
 
 def _readme_link_problems(text: str, repository: str, version: str, exists: set[str]) -> list[str]:
     owner_repo = repository.removeprefix("https://github.com/")
-    in_repo = re.compile(
-        rf"^https://(?:github\.com/{re.escape(owner_repo)}/(?:blob|tree|raw)|raw\.githubusercontent\.com/{re.escape(owner_repo)})"
-        r"/([^/]+)/([^#?]*)"
+    in_repo = re.compile(  # GitHub reads the host, owner and name in any case; refs and paths are exact
+        rf"^https?://(?:github\.com/{re.escape(owner_repo)}/(?:blob|tree|raw)|raw\.githubusercontent\.com/{re.escape(owner_repo)})"
+        r"/([^/#?]+)(?:/([^#?]*))?",
+        re.I,
     )
     problems = []
     for m in _LINK.finditer(_outside_fences(text)):
@@ -681,10 +682,10 @@ def _readme_link_problems(text: str, repository: str, version: str, exists: set[
         if not _SCHEME.match(url):
             problems.append(f"{url}: relative, so PyPI cannot follow it; use {repository}/blob/v{version}/<path>")
         elif target := in_repo.match(url):
-            ref, path = target.groups()
+            ref, path = target[1], (target[2] or "").rstrip("/")
             if ref != f"v{version}":
                 problems.append(f"{url}: pinned to {ref}, not v{version}")
-            if path.rstrip("/") not in exists:
+            if path and path not in exists:
                 problems.append(f"{url}: no {path} in this tree")
     return problems
 
