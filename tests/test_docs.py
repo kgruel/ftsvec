@@ -526,8 +526,15 @@ def test_the_line_citation_pattern() -> None:
         "index.py:12",
         "`:14-15`",
         "dev:3",
-        ".py#L9",
+        "x.py#L9",
     ]
+    text = "`./src/x.py:4`, ./dev:3, dev#L10, [x](https://github.com/o/r/blob/v1/README#L2-L5)"
+    assert _line_citations(text, {"dev", "src/x.py", "x.py"}) == ["./src/x.py:4", "./dev:3", "dev#L10", "README#L2"]
+
+
+def test_markdown_under_tests_parity_is_held_to_the_same_rule(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, {"tests/parity/README.md": "see `adopt.py:12`\n", "tests/parity/adopt.py": ""})
+    assert _line_citation_hits(root) == {"tests/parity/README.md": ["adopt.py:12"]}
 
 
 def test_markdown_cites_symbols_not_line_numbers() -> None:
