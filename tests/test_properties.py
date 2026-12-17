@@ -414,6 +414,7 @@ def test_an_outside_reader_never_sees_two_reads_under_one_generation(
     try:
         with tempfile.TemporaryDirectory() as d:
             writer = sqlite3.connect(Path(d) / "ix.db", **_WRITER_MODES[mode])
+            writer.execute("PRAGMA synchronous = OFF")  # visibility is the point here, not durability
             reader = sqlite3.connect(Path(d) / "ix.db", autocommit=True)
             ix = Index.ensure_schema(writer)
             for i in range(n_docs):
