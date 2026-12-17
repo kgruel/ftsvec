@@ -21,9 +21,12 @@ DOCS = ROOT / "docs"
 RUNNABLE = "```python runnable"
 #: Opening lines of python blocks in docs/guide.md that are allowed not to run. Shrink-only.
 ILLUSTRATIVE: set[str] = set()
-#: Any fence that GitHub renders as Python (``py`` or ``python``), so a sample cannot leave the
-#: runnable check by a shorter tag.
+#: A python block: a fence at the start of a line tagged ``py`` or ``python``, so a sample cannot
+#: leave the runnable check by a shorter tag. Other spellings are refused, not read (below).
 _BLOCK = re.compile(r"^(```py(?:thon)?(?:[ \t][^\n]*)?)\n(.*?)^```$", re.M | re.S)
+#: An opening fence that GitHub may render as Python however it is written: indented, ``~~~``,
+#: ``python3``, any case.
+_PY_FENCE = re.compile(r"^[ \t]*(?:```|~~~)[ \t]*(?:py|python3?)(?:[ \t]|$)", re.M | re.I)
 _HEADING = re.compile(r"^(#{3,4}) `([\w.]+)`", re.M)
 
 
@@ -45,6 +48,15 @@ def test_every_python_block_in_the_guide_is_runnable() -> None:
     assert blocks, "no python blocks found: has the fence changed?"
     idle = {code.splitlines()[0] for fence, _line, code in blocks if fence != RUNNABLE}
     assert idle <= ILLUSTRATIVE, idle - ILLUSTRATIVE
+
+
+@pytest.mark.parametrize("doc", ["docs/guide.md", "README.md"])
+def test_every_python_fence_is_a_block_the_checks_read(doc: str) -> None:
+    """A Python sample under a fence ``_BLOCK`` does not read (``python3``, ``~~~``, indented in a
+    list) would leave both the runnable check and the illustrative allowlist unseen."""
+    text = (ROOT / doc).read_text()
+    fences = [text.count("\n", 0, m.start()) + 1 for m in _PY_FENCE.finditer(text)]
+    assert fences == [line for _fence, line, _code in _blocks(ROOT / doc)]
 
 
 @pytest.mark.parametrize("doc", ["docs/guide.md", "README.md"])
