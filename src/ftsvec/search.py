@@ -72,7 +72,7 @@ def _unit_hits(conn: sqlite3.Connection, match: str, among: np.ndarray | None, l
 
 
 def _doc_recall(conn: sqlite3.Connection, match: str, among: np.ndarray | None, want: int) -> list[_KeywordDoc]:
-    """The ``want`` best docs by their best unit, paging (as siftd's recall does) until enough."""
+    """The ``want`` best docs by their best unit, paging until enough."""
     page = max(want * 4, 50)
     while True:
         rows = _unit_hits(conn, match, among, page)
@@ -292,11 +292,11 @@ def _search(index, q, n, scope, store, vectors, fusion) -> tuple[list[Hit], Rema
 def _narrow(conn, q, n, among, snap, lay, vec, vectored):
     """Keyword recall bounds the vector search; MMR orders it; unvectored recalled docs follow.
 
-    The vector pool is ``3n`` chunks (siftd's). When MMR runs out of pool before it
+    The vector pool is ``3n`` chunks. When MMR runs out of pool before it
     has ``n`` docs (a few long docs can fill it), the pool deepens fourfold and MMR
     continues from where it stopped, so deepening only appends to what the ``3n``
     pool chose. With no keyword doc in scope the vector search runs over the whole
-    scope (siftd's ``api/search.py:1696`` fallback).
+    scope.
 
     A hit's score is its MMR score at selection, capped at the score of the hit
     before it. Within one pool MMR scores never rise, so the cap changes nothing
@@ -343,7 +343,7 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
 def _rrf(conn, q, n, among, snap, lay, vec, vectored):
     """Reciprocal-rank fusion of the vector list and the (AND) keyword unit list.
 
-    Each list is ``max(300, 3n)`` deep (siftd's pool, scaled with ``n``) and deepens
+    Each list is ``max(300, 3n)`` deep (scaled with ``n``) and deepens
     until the fusion holds ``n`` docs or both lists run out. A deeper fusion is a new
     fusion: docs a shallower one held can reorder, unlike narrow's deepening.
     """

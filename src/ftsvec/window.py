@@ -1,9 +1,8 @@
 """``window()``: group units into token-bounded chunks. A helper, not policy.
 
-Everything below the ``window`` function is lifted verbatim from siftd
-``src/siftd/embeddings/chunker.py`` at 692be278 (``estimate_tokens``,
+Everything below the ``window`` function is a verbatim chunker (``estimate_tokens``,
 ``chunk_text``, ``_split_with_overlap``, ``_split_words``, ``_split_sentences``,
-``_window_exchanges``) so that siftd's adoption can diff it. ``window`` adapts it:
+``_window_exchanges``), kept unchanged so it can be diffed against its source. ``window`` adapts it:
 each unit plays the part of one exchange, and its anchor the part of its event id.
 """
 
@@ -22,7 +21,7 @@ def window(units: Sequence[Unit], *, target: int = 256, max: int = 384, overlap:
     that unit's anchor. ``max`` bounds the units left whole, not the pieces: sentences
     carried over onto a sentence just under ``max`` make a longer piece. A chunk's
     anchors are its units' anchors in order, each once. A unit that is empty or only
-    whitespace has nothing to embed and is skipped (siftd skips empty exchanges).
+    whitespace has nothing to embed and is skipped.
     """
     exchanges = [{"text": u.text, "prompt_id": u.anchor, "event_ids": [u.anchor]} for u in units if u.text.strip()]
     return [

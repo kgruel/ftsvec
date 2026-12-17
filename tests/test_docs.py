@@ -7,6 +7,7 @@ guide that does not run is a reviewed exception, never a default.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -160,3 +161,50 @@ def test_every_design_section_cited_by_name_exists() -> None:
     }
     assert cited, "no DESIGN.md section is cited by name: has the form changed?"
     assert {c for c in cited if c[1] not in headings} == set()
+
+
+#: Other projects and sibling libraries: the docs of this library never name them. Hyphen,
+#: underscore and space spellings all match.
+_OTHER_PROJECT = re.compile(
+    r"siftd|stream[-_ ]?archiver|strange[-_ ]?loops|archpin|faceplate|harnesslog|platmap|rawcask"
+    r"|derived[-_ ]?cache|jarlift",
+    re.I,
+)
+#: ``(file, matched text)`` pairs allowed to name another project, each with a one-line reason.
+#: Shrink-only: a stale entry fails.
+OTHER_PROJECT_ALLOWED: dict[tuple[str, str], str] = {}
+
+
+def _doc_texts() -> dict[str, str]:
+    """Tracked Markdown outside tests, scripts and examples, and every docstring and ``#:`` attribute
+    doc in ``src/``, keyed by ``file`` or ``file:docstring-owner``."""
+    texts = {
+        name: (ROOT / name).read_text()
+        for name in _markdown_files(ROOT)
+        if name.split("/")[0] not in ("tests", "scripts", "examples")
+    }
+    for path in sorted((ROOT / "src").rglob("*.py")):
+        rel = path.relative_to(ROOT).as_posix()
+        source = path.read_text()
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                doc = ast.get_docstring(node, clean=False)
+                if doc is not None:
+                    texts[f"{rel}:{getattr(node, 'name', 'module')}"] = doc
+        for n, line in enumerate(source.splitlines(), 1):
+            if line.lstrip().startswith("#:"):
+                texts[f"{rel}:#:{n}"] = line
+    return texts
+
+
+def test_docs_name_no_other_project() -> None:
+    """A library's docs are a stand-alone reference. Composability is explained elsewhere."""
+    texts = _doc_texts()
+    assert "README.md" in texts and "src/ftsvec/rank.py:module" in texts, "the listing found nothing to check"
+    assert _OTHER_PROJECT.search("a Stream_Archiver and derived cache"), "the pattern lost a spelling"
+    found = {
+        (name.split(":")[0], m.group().lower()) for name, text in texts.items() for m in _OTHER_PROJECT.finditer(text)
+    }
+    assert found <= {(f, t.lower()) for f, t in OTHER_PROJECT_ALLOWED}, found - set(OTHER_PROJECT_ALLOWED)
+    assert not set(OTHER_PROJECT_ALLOWED) - found, "stale allowlist entry"

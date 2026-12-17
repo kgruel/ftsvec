@@ -259,7 +259,7 @@ class VectorStore:
     def add(self, texts: Sequence[str], vectors: np.ndarray) -> int:
         """Store vectors for texts it lacks; returns how many rows were appended.
 
-        Each row is L2-normalized in float32 (siftd's arithmetic, so rows are
+        Each row is L2-normalized in float32 (so rows are
         bit-identical); a row that normalization would not leave unit-length is
         refused: not finite, or a float32 length that is zero or overflows.
         A text already stored (or repeated in this call) keeps its first vector.

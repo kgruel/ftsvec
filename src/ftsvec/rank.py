@@ -1,11 +1,9 @@
 """Ranking: the canonical top-k, MMR for ``narrow``, reciprocal-rank fusion for ``rrf``.
 
-The constants are siftd's bench results, not knobs. ``_top_k`` is lifted verbatim
-from siftd ``src/siftd/storage/embeddings.py`` at 692be278; its tie-break is the
+The constants are benchmark results, not knobs. ``_top_k`` breaks ties on the
 row index, and callers lay rows out in canonical ``(doc, chunk ord)`` order so that
-the tie-break never depends on insertion history. ``mmr`` is siftd's
-``search.py::mmr_rerank`` vectorized, and ``rrf`` its ``api/search.py::_fuse_hybrid``
-over plain tuples.
+the tie-break never depends on insertion history. ``mmr`` is a vectorized
+maximal-marginal-relevance loop, and ``rrf`` fuses plain ``(doc, ...)`` tuples.
 """
 
 from __future__ import annotations
@@ -15,6 +13,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# Provenance: _top_k is lifted verbatim from siftd src/siftd/storage/embeddings.py at 692be278.
+# mmr is siftd's search.py::mmr_rerank vectorized, and rrf is its api/search.py::_fuse_hybrid
+# over plain tuples. The constants below are siftd's bench results.
 RECALL = 40  # narrow: keyword docs that bound the vector search (siftd presets.py NARROW_RECALL_DEFAULT)
 LAMBDA = 0.7  # narrow: MMR relevance weight (lambda=1 cost 0.034-0.042 composite in siftd's bench)
 POOL = 300  # rrf: depth of each ranked list (siftd api/search.py _RRF_POOL)
@@ -71,11 +72,11 @@ def mmr(
 
     A candidate whose doc is already chosen carries penalty 1.0; any other carries
     its largest cosine to anything chosen so far (never below 0). For the first
-    ``want`` selections, siftd's whole horizon, such duplicates are still chosen in
-    turn and shape later penalties, as siftd's loop does; only a doc's first pick is
+    ``want`` selections, the whole horizon, such duplicates are still chosen in
+    turn and shape later penalties; only a doc's first pick is
     returned. After that only candidates of new docs remain, so the loop runs at most
     ``2 * want`` times however crowded the pool. Ties go to the earliest candidate.
-    The arithmetic is float32, as siftd's loop computes it.
+    The arithmetic is float32.
 
     ``replay`` is a selection order to take first, as given: a deeper pool continues
     where a shallower one ran out, so deepening only ever appends. Returns
@@ -90,7 +91,7 @@ def mmr(
     out: list[tuple[int, float]] = []
     order: list[int] = []
     while len(out) < want:
-        if len(order) >= want:  # past siftd's horizon: new docs only
+        if len(order) >= want:  # past the horizon: new docs only
             remaining &= ~taken[doc_of]
         if not remaining.any():
             break

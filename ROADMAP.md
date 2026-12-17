@@ -1,9 +1,7 @@
 # ftsvec roadmap
 
-Open work only. [CHANGELOG.md](CHANGELOG.md) records what shipped. Evidence comes from two
-consumers: siftd, which uses ftsvec, and stream-archiver (SA), which does not yet and is worked
-through `examples/stream_archiver_search.py`. Sizes: XS is one function or a docstring, S is under
-about 100 lines with tests, M is a schema or cross-module change.
+Open work only. [CHANGELOG.md](CHANGELOG.md) records what shipped. Sizes: XS is one function or a
+docstring, S is under about 100 lines with tests, M is a schema or cross-module change.
 
 ## Open defects and decisions
 
@@ -15,13 +13,10 @@ about 100 lines with tests, M is a schema or cross-module change.
 
 ## Next: what consumers need
 
-siftd can take a release only once its CI can resolve ftsvec, which needs a publish or a git source.
-SA adopts nothing until its Python floor is `>=3.12` and it settles its own hybrid-search work.
-
 | ID | Item | Why |
 |---|---|---|
-| NEXT-1 | `VectorStore.missing(texts) -> list[str]` (S) | siftd joins three private tables and imports `ftsvec.keys.chunk_key` to build its skip set. It also embeds texts the store already holds for other sessions |
-| NEXT-2 | Public reads for what siftd reads from private tables (S) | After NEXT-1, siftd still reads `searchidx_*` in five places. See notes |
+| NEXT-1 | `VectorStore.missing(texts) -> list[str]` (S) | A host joins three private tables and imports `ftsvec.keys.chunk_key` to build its skip set. It also embeds texts the store already holds for other sessions |
+| NEXT-2 | Public reads for what a host reads from private tables (S) | After NEXT-1, a host still reads `searchidx_*` in five places. See notes |
 | NEXT-3 | Query embedding outside the read snapshot (XS or S) | A cold model load holds a read lock that blocks writers in rollback-journal mode (inferred, not reproduced) |
 | NEXT-4 | `ftsvec.testing.HashEmbedder` (S) | Seven copies of a deterministic stub exist. Lowest value of the four |
 
@@ -63,13 +58,13 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 |---|---|
 | CHANGELOG | `[Unreleased]` sits above `[0.1.0] - unreleased`, yet tag `v0.1.0` already contains every `[Unreleased]` entry. Date `[0.1.0]` and fold, or move the tag. The owner decides |
 | CI and `./dev check` | CI runs `ruff check .`, `ty check` and serial `pytest` on 3.12 to 3.14. `./dev check` adds `ruff format --check`, and `spock test specs/` when spock is installed, on 3.12 only |
-| Python floor | `>=3.12`. SA declares `>=3.11` |
-| Publish | Unverified whether 0.1.0 reached PyPI. siftd's local editable dependency cannot resolve in CI either way |
+| Python floor | `>=3.12` |
+| Publish | Unverified whether 0.1.0 reached PyPI. A host's local editable dependency cannot resolve in CI either way |
 
 ## Notes
 
 **NOW-1.**
-- Lost root: index two docs, `embed_missing`, commit, delete the store root, run `embed_missing` again. It embeds nothing and reports `vectored=2`, while `Index.coverage` reports 0 and every hybrid search returns reason `"no-vectors"`. siftd's build stamp does not catch a root emptied in place.
+- Lost root: index two docs, `embed_missing`, commit, delete the store root, run `embed_missing` again. It embeds nothing and reports `vectored=2`, while `Index.coverage` reports 0 and every hybrid search returns reason `"no-vectors"`. A host's build stamp does not catch a root emptied in place.
 - Same code path, not run: a backup restored at the epoch the maps record, or a mistyped root while the maps are at epoch 0.
 - Two roots of one identity: an index embedded into root A then pointed at root B reads B's rows by A's numbers, with no error. The deployment shape is an index database copied to a second machine that has its own store root.
 - The guide's last two pitfall samples show both cases. Their assertions flip when this is fixed.
@@ -83,7 +78,7 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 
 **NEXT-1.** `VectorStore.missing(texts)` returns the distinct texts the store has no vector for, in first-seen order, from one read snapshot, with no embed and no write. Add it to `test_public_methods` in `tests/test_ratchets.py` and to `docs/api.md`.
 
-**NEXT-2.** Today `bool(ix.hashes())` answers whether any chunk exists, reading every key. Candidates: `Index.chunks(docs, *, kinds=None) -> dict[str, list[str]]` for the atlas build, and `Coverage.chunks` only if siftd keeps a chunk count. siftd may read its own tables instead, so build `Index.chunks` only if that is worse. `Index.docs(prefix="")` waits for an SA port.
+**NEXT-2.** Today `bool(ix.hashes())` answers whether any chunk exists, reading every key. Candidates: `Index.chunks(docs, *, kinds=None) -> dict[str, list[str]]` for a build that lists each doc's chunks, and `Coverage.chunks` only if a host keeps a chunk count. A host may read its own tables instead, so build `Index.chunks` only if that is worse. `Index.docs(prefix="")` waits for a caller that must list docs.
 
 **NEXT-3.** Sketch A (XS, preferred): promise in DESIGN.md and `docs/api.md` that `search` calls `embed([q], "query")` at most once, and pin it with a test. A host can then embed from a memo before the snapshot. Sketch B (S): `search(..., query_vector=None)` plus `VectorStore.embed_query(q)`. It grows `SEARCH_KNOBS` (`test_search_knobs`), so choose it only if the owner will not promise the call shape.
 

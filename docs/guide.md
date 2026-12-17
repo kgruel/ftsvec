@@ -128,8 +128,7 @@ assert degraded
   to order the keyword matches by meaning.
 - Order by `Hit.score` within one list. Threshold on `Hit.cosine`.
 - Raise `EmbedderUnavailable` from your embedder for transient failures. Retry and latch policy is yours.
-- Raise your own exception for failures that retrying will not fix, such as 401 and 403, as
-  `HttpEmbedder.embed` in `examples/stream_archiver_search.py` does. It propagates.
+- Raise your own exception for failures that retrying will not fix, such as 401 and 403. It propagates.
 - Show the `Remainder` to the user.
 
 ## 6. Filter: scope, matches, match_units

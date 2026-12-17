@@ -24,7 +24,7 @@
 - `VectorStore.snapshot`, `rows_for` and `forward` are private (`_snapshot` and
   so on): the library's own read helpers, never part of the contract. `holders()`
   stays public and is documented, since finding an index to `forget` needs it.
-- The stream-archiver example's doc id is the item key
+- The search example's doc id is the item key
   `platform:item_type:item_id` (`item_key`, `parse_item_key`), not
   `platform/item_type/item_id`: a typed reference whose prefix is the platform,
   with the id last and opaque, so ids holding `:` or `/` round-trip.
@@ -63,9 +63,9 @@
 - A hit's `anchor` is always one of its `anchors`. A narrow hit paired the doc's
   best keyword unit with the chunk MMR chose, which in a long doc could be another
   turn; it now takes the best matching unit that chunk covers, or the chunk.
-- The stream-archiver example indexes one keyword unit per item, so a query's
-  terms match across fields as in `items_fts`; it scopes by `item_type`, maps
-  the tool's other parameters, and commits before it compacts.
+- The search example indexes one keyword unit per item, so a query's
+  terms match across fields; it scopes by `item_type` and commits before it
+  compacts.
 - `embed_missing` refuses a negative `max_texts` (it embedded all texts but one).
 - `Remainder`'s docstring and DESIGN.md scope "RRF never sets `or_fallback`" to a
   hybrid RRF search: a keyword-only search (no store, or degraded) runs the OR
@@ -91,7 +91,7 @@
   (`autocommit=True`, or `isolation_level=None` with no `BEGIN`), each batch
   commits on its own and still bumps, so another connection never sees two
   different reads under one generation.
-- The stream-archiver example keeps working after the host deletes `search.db`
+- The search example keeps working after the host deletes `search.db`
   and re-ingests: `embed_pending` forgets the replaced index's holder before it
   compacts (every later run raised `compact needs every index holding this
   space`). Its incremental and rebuild paths delete only the items that are
@@ -115,8 +115,8 @@
 
 ## [0.1.0] - unreleased
 
-First version, built from siftd at `692be278`. Code taken from siftd names its
-source in a comment or docstring: `window.py`, `rank.py`, `store.py`,
+First version. Code taken from an earlier implementation names its
+source in a comment: `window.py`, `rank.py`, `store.py`,
 `search.py`, and `vectors.py`'s `doc_vectors`.
 
 ### Added
@@ -147,8 +147,6 @@ source in a comment or docstring: `window.py`, `rank.py`, `store.py`,
   `"phrase"*`.
 - `doc_vectors()` returns per-doc mean vectors with a kind fallback and chunk
   counts.
-- `window()` is the chunking helper, with siftd's chunker lifted verbatim.
-- `examples/stream_archiver_search.py` is a consumer outside siftd, runnable as a
-  script.
-- `tests/parity/` is an opt-in lane against siftd's own search on a frozen
-  snapshot.
+- `window()` is the chunking helper, built on a chunker lifted verbatim from an
+  earlier implementation.
+- A search example under `examples/` runs as a script.
