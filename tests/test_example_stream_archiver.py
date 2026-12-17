@@ -244,7 +244,10 @@ class HostLifecycle(RuleBasedStateMachine):
 
     After every embed_pending: it returned Coverage (never raised), every item with prose is
     vectored, the live index is the store's only holder, and compaction left exactly the
-    index's texts in the store. Throughout: the index holds exactly the catalog's items.
+    index's texts in the store. After every rebuild or incremental pass: an item the index held
+    and the pass left unchanged keeps its row map, and ``generation`` moves at most once per
+    item that changed, came or went (not at all when none did). Throughout: the index holds
+    exactly the catalog's items.
     """
 
     def __init__(self) -> None:
@@ -265,8 +268,24 @@ class HostLifecycle(RuleBasedStateMachine):
         conn.commit()
         return conn
 
+    def _index_state(self) -> tuple[int, dict[str, tuple[int, bytes] | None]]:
+        """``generation``, and each indexed doc's row map in the store's space (None when it has none)."""
+        ix = ftsvec.Index(self.conn)
+        if not ix.present:
+            return 0, {}
+        maps = dict.fromkeys((r[0] for r in self.conn.execute("SELECT doc FROM searchidx_docs")), None)
+        q = "SELECT d.doc, v.epoch, v.rows FROM searchidx_docs d JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ?"
+        for doc, epoch, rows in self.conn.execute(q, (self.vectors.space,)):
+            maps[doc] = (epoch, rows)
+        return ix.generation, maps
+
     def _ingest(self, platform: str, items: dict, *, dirty: set | None = None) -> None:
         """One index_platform transaction: the example's index writes, then the host's catalog."""
+        before, maps = self._index_state()
+        old = {k: v for k, v in self.catalog[platform].items() if sa.item_key(platform, *k) in maps}
+        unchanged = {k for k in old if items.get(k) == old[k]}
+        moved = len(set(old) - unchanged) + len(set(items if dirty is None else dirty & set(items)) - set(old))
+        mine = {sa.item_key(platform, *k) for k in old.keys() - unchanged}
         with self.conn:
             if dirty is None:
                 sa.index_items(self.conn, platform, items.values())
@@ -275,15 +294,21 @@ class HostLifecycle(RuleBasedStateMachine):
             self.conn.execute("DELETE FROM catalog_keys WHERE platform = ?", (platform,))
             self.conn.executemany("INSERT INTO catalog_keys VALUES (?, ?, ?)", [(platform, *k) for k in items])
         self.catalog[platform] = items
+        after, maps_after = self._index_state()
+        for key in maps.keys() - mine:  # the other platform's items, and this one's left as they were
+            assert maps_after[key] == maps[key], key
+        assert 0 <= after - before <= moved, (before, after, moved)
 
     @initialize(hn=_st_items("hackernews"), reddit=_st_items("reddit"))
     def first_ingest(self, hn: dict, reddit: dict) -> None:
         self._ingest("hackernews", hn)
         self._ingest("reddit", reddit)
 
-    @rule(data=st.data(), platform=st.sampled_from(PLATFORMS))
-    def rebuild_platform(self, data: st.DataObject, platform: str) -> None:
-        self._ingest(platform, data.draw(_st_items(platform)))
+    @rule(data=st.data(), platform=st.sampled_from(PLATFORMS), kept=st.sets(_st_key))
+    def rebuild_platform(self, data: st.DataObject, platform: str, kept: set) -> None:
+        """A rebuild re-reads the whole platform: some items as they were, some new or changed."""
+        same = {k: v for k, v in self.catalog[platform].items() if k in kept}
+        self._ingest(platform, data.draw(_st_items(platform)) | same)
 
     @rule(data=st.data(), platform=st.sampled_from(PLATFORMS), removed=st.sets(_st_key, max_size=2))
     def incremental_pass(self, data: st.DataObject, platform: str, removed: set) -> None:
