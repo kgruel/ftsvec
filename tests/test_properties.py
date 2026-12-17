@@ -8,6 +8,7 @@ import sqlite3
 import struct
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -472,10 +473,18 @@ def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
 @given(depth=st.integers(0, 3), write=st.sampled_from(("add", "forget", "embed_missing")))
 def test_a_store_write_makes_the_directories_it_created_durable(depth: int, write: str) -> None:
     """Every directory the first write creates is fsynced (its entries), and so is the parent of
-    the topmost one (the entry naming it), before a row count the store commits can rely on them."""
-    seen: list[Path] = []
-    real = store_mod._fsync_dir
-    store_mod._fsync_dir = lambda path: (seen.append(Path(path)), real(path))[1]
+    the topmost one (the entry naming it), before the first COMMIT on ``space.sqlite``: no row
+    count the store commits can rely on a directory entry a power loss could still drop."""
+    events: list[tuple[str, object]] = []
+    real_fsync, real_sqlite3 = store_mod._fsync_dir, store_mod.sqlite3
+
+    def connect(*args, **kwargs) -> sqlite3.Connection:
+        conn = real_sqlite3.connect(*args, **kwargs)
+        conn.set_trace_callback(lambda sql: events.append(("sql", sql)))
+        return conn
+
+    store_mod._fsync_dir = lambda path: (events.append(("fsync", Path(path))), real_fsync(path))[1]
+    store_mod.sqlite3 = SimpleNamespace(connect=connect)
     try:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).joinpath(*[f"r{i}" for i in range(depth)])
@@ -489,9 +498,10 @@ def test_a_store_write_makes_the_directories_it_created_durable(depth: int, writ
                 ix = Index.ensure_schema(sqlite3.connect(":memory:"))
                 put_text(ix, "d", ["harbour"])
                 ix.embed_missing(store)
-            assert {*created, created[-1].parent} <= set(seen)
-            seen.clear()
+            first_commit = events.index(("sql", "COMMIT"))
+            assert {*created, created[-1].parent} <= {p for kind, p in events[:first_commit] if kind == "fsync"}
+            events.clear()
             store.forget("nobody")  # a later write creates nothing, and fsyncs no directory for it
-            assert seen == []
+            assert [p for kind, p in events if kind == "fsync"] == []
     finally:
-        store_mod._fsync_dir = real
+        store_mod._fsync_dir, store_mod.sqlite3 = real_fsync, real_sqlite3
