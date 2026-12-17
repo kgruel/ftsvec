@@ -52,7 +52,6 @@ def _guard(ref_type: str, ref_name: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(["bash", "-euo", "pipefail", "-c", _guard_script()], cwd=ROOT, env=env, capture_output=True)
 
 
-@pytest.mark.xfail(strict=True, reason="the guard reads the ref's name, not its type")
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @settings(max_examples=40, deadline=None)
 @given(

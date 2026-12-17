@@ -16,9 +16,11 @@
 
 ### Changed
 
-- The publish workflow fails unless the pushed tag is `v` plus the version in
-  `pyproject.toml`; with `skip-existing: true`, a tag pushed without a version
-  bump used to build the old version, upload nothing and report success.
+- The publish workflow fails unless it runs on the tag `v` plus the version in
+  `pyproject.toml`, pushed or chosen for a manual run; with `skip-existing:
+  true`, a tag pushed without a version bump used to build the old version,
+  upload nothing and report success. A manual run from a branch fails, even a
+  branch named like the tag.
 - `VectorStore.snapshot`, `rows_for` and `forward` are private (`_snapshot` and
   so on): the library's own read helpers, never part of the contract. `holders()`
   stays public and is documented, since finding an index to `forget` needs it.
