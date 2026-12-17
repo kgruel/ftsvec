@@ -150,7 +150,7 @@ def _fences(text: str) -> list[tuple[int, str, str]]:
         close = re.compile(rf"^ *{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
         end = next((j for j in range(i + 1, len(lines)) if close.match(lines[j])), len(lines))
         body = [line[min(indent, len(line) - len(line.lstrip(" "))) :] for line in lines[i + 1 : end]]
-        found.append((i + 2, opened["info"].strip(), "\n".join(body) + "\n"))
+        found.append((i + 2, opened["info"].strip(), "".join(line + "\n" for line in body)))
         i = end + 1
     return found
 
