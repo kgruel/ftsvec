@@ -56,8 +56,8 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 
 | Item | Status |
 |---|---|
-| CHANGELOG | `[Unreleased]` sits above `[0.1.0] - unreleased`, yet tag `v0.1.0` already contains every `[Unreleased]` entry. Date `[0.1.0]` and fold, or move the tag. The owner decides |
-| CI and `./dev check` | CI runs `ruff check .`, `ty check` and serial `pytest` on 3.12 to 3.14. `./dev check` adds `ruff format --check`, and `spock test specs/` when spock is installed, on 3.12 only |
+| CHANGELOG | `[0.1.0]` carries the date of the commit tag `v0.1.0` names. Tag `v0.1.0` already contains the `[Unreleased]` entries written before it. Fold those into `[0.1.0]`, or leave them for the next release. The owner decides |
+| CI and `./dev check` | CI runs `./dev check` on 3.12 to 3.14, with spock installed, so `specs/` runs there. Locally, `./dev check` runs on 3.12 and prints `specs: skipped, spock not installed` when spock is absent |
 | Python floor | `>=3.12` |
 | Publish | Unverified whether 0.1.0 reached PyPI. A host's local editable dependency cannot resolve in CI either way |
 
