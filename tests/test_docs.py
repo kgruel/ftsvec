@@ -506,7 +506,11 @@ def test_the_name_check_reads_markdown_comments_docstrings_and_file_names(tmp_pa
 
 # --- citations -------------------------------------------------------------------------------------
 
-_LINE_CITE = re.compile(r"(?<![\w/.-])([\w./-]*\w):\d+(?:[-\u2013]\d+)?\b|`:\d+(?:[-\u2013]\d+)?`|\.\w+#L\d+\b")
+_LINE_CITE = re.compile(
+    r"(?<![\w/.-])([\w./-]*\w):\d+(?:[-\u2013]\d+)?\b"  # path:12, when path is a file here
+    r"|`:\d+(?:[-\u2013]\d+)?`"  # `:12`
+    r"|[\w.-]*#L\d+\b"  # a GitHub line anchor; a heading's anchor is lower case
+)
 _DESIGN_NAMED = re.compile(r"DESIGN(?:\.md)?`?,?\s+[\"\u201c]([^\"\u201c\u201d]{1,120})[\"\u201d]")
 _DESIGN_ANCHOR = re.compile(r"DESIGN\.md#([^\s)\]>\"'`]+)")
 _SELF_ANCHOR = re.compile(r"\]\(#([^\s)]+)\)")
@@ -517,7 +521,11 @@ def _path_suffixes(names: list[str]) -> set[str]:
 
 
 def _line_citations(text: str, files: set[str]) -> list[str]:
-    return [m.group() for m in _LINE_CITE.finditer(text) if m.group(1) is None or m.group(1) in files]
+    return [
+        m.group()
+        for m in _LINE_CITE.finditer(text)
+        if m.group(1) is None or re.sub(r"^(?:\./)+", "", m.group(1)) in files
+    ]
 
 
 def test_the_line_citation_pattern() -> None:
@@ -537,16 +545,19 @@ def test_markdown_under_tests_parity_is_held_to_the_same_rule(tmp_path: Path) ->
     assert _line_citation_hits(root) == {"tests/parity/README.md": ["adopt.py:12"]}
 
 
-def test_markdown_cites_symbols_not_line_numbers() -> None:
-    names = _tree_files(ROOT)
+def _line_citation_hits(root: Path) -> dict[str, list[str]]:
+    names = _tree_files(root)
     files = _path_suffixes(names)
-    found = {
+    return {
         name: cites
         for name in names
-        if name.lower().endswith(".md") and not name.startswith("tests/parity/")
-        if (cites := _line_citations(_read(ROOT, name), files))
+        if name.lower().endswith(".md")
+        if (cites := _line_citations(_read(root, name), files))
     }
-    assert found == {}, "cite code by symbol name, or a DESIGN.md heading by name, never by line"
+
+
+def test_markdown_cites_symbols_not_line_numbers() -> None:
+    assert _line_citation_hits(ROOT) == {}, "cite code by symbol name, or a DESIGN.md heading by name, never by line"
 
 
 def _slug(heading: str) -> str:
