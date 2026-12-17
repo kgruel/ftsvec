@@ -712,6 +712,27 @@ def test_the_readme_link_rules() -> None:
     ]
 
 
+def test_the_readme_link_rules_read_each_title_quote_scheme_and_case() -> None:
+    repo = "https://github.com/o/r"
+    text = "\n".join(
+        [
+            "[a](docs/a.md 'A') [b](docs/b.md (B))",
+            "<a href='docs/c.md'>c</a>",
+            "[d](http://github.com/o/r/blob/v1.0.0/gone.md) [e](https://GitHub.com/O/R/blob/main/DESIGN.md)",
+            "[f](https://github.com/o/r/tree/main) [g](https://github.com/o/r/tree/v1.0.0)",
+        ]
+    )
+    use = "relative, so PyPI cannot follow it; use https://github.com/o/r/blob/v1.0.0/<path>"
+    assert _readme_link_problems(text, repo, "1.0.0", {"DESIGN.md"}) == [
+        f"docs/a.md: {use}",
+        f"docs/b.md: {use}",
+        f"docs/c.md: {use}",
+        "http://github.com/o/r/blob/v1.0.0/gone.md: no gone.md in this tree",
+        "https://GitHub.com/O/R/blob/main/DESIGN.md: pinned to main, not v1.0.0",
+        "https://github.com/o/r/tree/main: pinned to main, not v1.0.0",
+    ]
+
+
 def test_readme_links_to_repository_files_pin_the_release_tag() -> None:
     """PyPI shows README.md for the installed version, so a link to another file in the repository is
     absolute and pinned to the tag v<project.version>, not a branch."""
