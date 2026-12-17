@@ -72,19 +72,19 @@ def plan(paragraphs: list[str]) -> tuple[list[ftsvec.Unit], list[ftsvec.Chunk]]:
 ```
 
 - **Doc id.** An opaque string that maps back to your row. Ties break on it
-  (`DESIGN.md:235-237`). For composite keys, join the parts with a separator that only the
+  (`DESIGN.md` "Local invariants", Determinism). For composite keys, join the parts with a separator that only the
   last part may contain, so `split(sep, n)` round-trips.
 - **Unit.** The keyword scope. A document matches by AND only when one unit holds every term.
   Put the fields a query should AND across into one unit. The
   stream-archiver mapping puts title, body, author and keywords in one
-  (`examples/stream_archiver_search.py:122-127`). Units that are too small lose AND recall: a
+  (`put_item` in `examples/stream_archiver_search.py`). Units that are too small lose AND recall: a
   ten-word transcript cue is too small, and a 30-60 s window of cues works.
 - **Anchor.** Your locator for a unit (event id, paragraph, timestamp). Several units may
   share one. Hits carry anchors back in `Hit.anchor` and `Hit.anchors`.
 - **Chunk.** The text that gets embedded, with the anchors of the units it covers. Give each
   chunk at least one anchor, or `Hit.anchor in Hit.anchors` breaks (ROADMAP.md NOW-6).
   `window()` is a helper that makes chunks of about 256 estimated tokens. Its `max=384` is
-  not a bound on the pieces of a split unit (`window.py:17-31`). Build chunks yourself if your text
+  not a bound on the pieces of a split unit (`window`'s docstring). Build chunks yourself if your text
   has better boundaries. `Chunk.kind` tags chunks for `doc_vectors(kinds=...)`. A document
   with no chunks is never embedded and counts as unvectored. Give part of
   your corpus no chunks to keep it out of the store.
@@ -99,7 +99,7 @@ assert ix.generation == 3
 ```
 
 `put` replaces the document whole, and every statement it runs is keyed on that document
-(`index.py:157-189`; `tests/test_writes_are_per_doc.py`). An identical `put` writes nothing
+(`Index.put`; `tests/test_writes_are_per_doc.py`). An identical `put` writes nothing
 and does not bump `generation`. Re-put changed documents. Do not delete and re-put (section 8).
 
 ## 4. Embed
@@ -124,7 +124,7 @@ assert ix.embed_missing(store).embedded == 0  # nothing new: no embed calls
   until you commit. One unbounded call holds it for the whole backfill. The bounded loop costs
   no more (measured at N=20k, K=1000: 4.73 s against 5.82 s unbounded).
 - To embed in parallel, make your `Embedder` fan one 64-text call out to a pool.
-  Concurrency inside the library is a non-goal (`DESIGN.md:255-257`).
+  Concurrency inside the library is a non-goal (`DESIGN.md` "Not in v0.1", Plumbing).
 - `identity` must name everything that changes a document vector: model, document prefix or
   input type, and dimensions. The store keys its directory on it and
   compares only the dimension of what you add. A new model under an old
@@ -163,7 +163,7 @@ assert degraded
   (network, 429, 5xx, weights absent). Search then answers by keyword and says why. Any other
   exception propagates. Retry and latch policy is yours. The
   stream-archiver mapping sends 401 and 403 to its own exception, not to the degrade path
-  (`examples/stream_archiver_search.py:84-96`).
+  (`HttpEmbedder.embed` in `examples/stream_archiver_search.py`).
 - **Remainder.** Show it to the user. `unvectored` counts in-scope documents reachable only by
   keyword. `or_fallback` says the keyword side matched any term rather than all.
   siftd uses `engine` and `reason` and drops the other two.
@@ -187,10 +187,11 @@ assert ftsvec.match_units(ix, "post/1", "the harbour") == ["p0"]
 
 - `scope` is a collection of doc ids that you build from your own tables. Ids the index lacks
   are ignored, and an empty scope is no document. The
-  OR-fallback decision never looks at it (`DESIGN.md:24-29`).
+  OR-fallback decision never looks at it (`DESIGN.md` "Query grammar").
 - Open the transaction yourself to put the scope query and the search in one snapshot. A read
   that joins your transaction cannot restart when a compaction overtakes it. Documents whose
-  vectors went count as unvectored (`DESIGN.md:205-208`).
+  vectors went count as unvectored (`DESIGN.md` "Single-snapshot reads across both
+  databases").
 - `matches` is strict AND with no fallback. Use it for totals and for id sets that you order
   yourself, such as a date sort. `match_units` returns the anchors of a document's units that
   match a phrase (stemmed, as FTS5 matches it), in unit order. Use it for "show me where".
@@ -245,7 +246,8 @@ assert store.holders() == {ix.holder}
 - `compact` reads each index through its own connection, uncommitted writes included, and its
   own commit is final. Commit your index writes first, so a rollback cannot bring back a text
   whose vector it dropped. Do not compact while another writer holds an uncommitted index
-  transaction (`store.py:334-338`; `tests/test_example_stream_archiver.py:131-144`).
+  transaction (`VectorStore.compact`;
+  `test_embed_pending_commits_before_it_compacts` in `tests/test_example_stream_archiver.py`).
 - `compact` is garbage collection, not erasure. A text that another index still holds keeps its
   vector.
 - After a compaction the next `embed_missing` remaps every document to the new epoch with no
@@ -277,21 +279,21 @@ deleting the database file, swapping in a staging database, rolling back a creat
 the live holder durably. After the swap, `forget` the replaced holder, then compact.
 `store.holders() - {ix.holder}` is the set to forget only while a single index uses the store.
 Holders stay random on purpose, so two indexes that share a store never draw the same id
-(`tests/test_ratchets.py:27-30`).
+(`AMBIENT_ALLOWED` in `tests/test_ratchets.py`).
 
 ## What you may rely on, and what remains your job
 
 | Concern | ftsvec guarantees | Your job |
 |---|---|---|
 | Transactions | Never calls `commit()`. `ensure_schema` and `drop` land whole. | Commit. Size transactions: `embed_missing` holds yours until you commit. |
-| Reads | Reads write to neither database. All but `Index(conn)` read one snapshot (`DESIGN.md:185-190`). | Open readers `mode=ro`. Build an `Index` per read. |
+| Reads | Reads write to neither database. All but `Index(conn)` read one snapshot (`DESIGN.md` "Single-snapshot reads across both databases"). | Open readers `mode=ro`. Build an `Index` per read. |
 | Write cost | Every `put` and `delete` statement is keyed on the doc (`tests/test_writes_are_per_doc.py`). | Re-put rather than delete and re-put. |
 | Paid vectors | `embed_missing` embeds each missing text once per call. Appends are fsynced before the row count commits. | An identity that names model, prefix and dimensions. One store root per identity per index, never emptied under a live index (ROADMAP.md NOW-1). |
 | Degrading | Only `EmbedderUnavailable` degrades. `Remainder` says what ran and why. | Map transient failures to it. Retries, latches, rate limits. Show the `Remainder`. |
 | Ranking | Fixed constants. Deterministic ties. Scores never rise along a list. `Hit.anchor in Hit.anchors` for chunks with an anchor (ROADMAP.md NOW-6). | A floor on `Hit.cosine`. An empty-query guard (`parse_query(q) is None`). The fusion choice. At least one anchor per chunk. |
 | Filters | `scope` is honoured exactly. The OR decision ignores `scope` and `n`. | Build `scope` from your tables. |
 | Garbage | `compact` drops only unreferenced rows and refuses without every registered holder. | Commit first. `forget` replaced holders. Decide when to compact. |
-| Concurrency | A read in another process never loses a vector that the store still holds. It retries, then raises `CompactionContention` (`DESIGN.md:192-208`; `specs/compaction.spock`). | One writer per index. No compaction during another writer's open index transaction. |
+| Concurrency | A read in another process never loses a vector that the store still holds. It retries, then raises `CompactionContention` (`DESIGN.md` "Single-snapshot reads across both databases"; `specs/compaction.spock`). | One writer per index. No compaction during another writer's open index transaction. |
 | Schema | `SchemaMismatch` on another index version. | `drop` and rebuild from your data. |
 | Files | Nothing. ftsvec lives in your connection and your directory. | Paths, staging and swap, WAL mode, backups. A store root outside every directory you treat as disposable. |
 
@@ -375,10 +377,11 @@ fused, _ = ftsvec.search(ix, "master", n=3, store=store, fusion="rrf")
 assert [h.doc for h in narrow] == ["post/2"] and len(fused) == 3
 ```
 
-**Growing `n` can reorder a narrow list.** Narrow's vector pool is `3n` chunks
-, so a larger `n` can bring in a more diverse chunk that MMR prefers to the
+**Growing `n` can reorder a narrow list.** Narrow's vector pool is `3n` chunks,
+so a larger `n` can bring in a more diverse chunk that MMR prefers to the
 one a smaller `n` chose. Offset paging by growing `n` is prefix-stable for keyword-only search
-only (`tests/test_properties.py:235-236`). `rrf` deepening reorders too (`DESIGN.md:68-70`).
+only (`test_metamorphic_search_laws` in `tests/test_properties.py`). `rrf` deepening reorders too (`DESIGN.md` "Fusion and
+Remainder", `rrf`).
 The sample pins one case. How often it occurs on a real corpus is unmeasured.
 
 ```python runnable
@@ -403,7 +406,7 @@ assert two == ["lamp a", "lamp b0"] and three == ["lamp a", "lamp c", "lamp b0"]
 
 **Vector hits fill `n` at cosine 0.** `rrf` always, and `narrow` when no keyword hit falls in
 scope, return `n` documents if the store holds them, however unrelated. Filter on `Hit.cosine`.
-A floor is a non-goal of the library (`DESIGN.md:250`).
+A floor is a non-goal of the library (`DESIGN.md` "Not in v0.1", Knobs and syntax).
 
 ```python runnable
 hits, _ = ftsvec.search(ix, "walrus", n=3, store=store, fusion="rrf")
@@ -426,8 +429,8 @@ assert rem.engine == "hybrid" and hits and all(h.via == {"vector"} for h in hits
 then calls your embedder. A cold model load or a slow endpoint
 holds a read transaction for its duration. In rollback-journal mode that blocks writers'
 commits (inferred, not reproduced in siftd). Embed first and let the embedder answer from a
-memo. The memo relies on `search` calling `embed([q], "query")` at most once
-, which is not yet promised (ROADMAP.md NEXT-3).
+memo. The memo relies on `search` calling `embed([q], "query")` at most once,
+which is not yet promised (ROADMAP.md NEXT-3).
 
 ```python runnable
 class Spy(HashEmbedder):
@@ -569,14 +572,14 @@ assert dv.vectors[dv.ids.index("beta")].tolist() == [0.0, 0.0, 1.0, 0.0]  # root
   first's store root): `compact` needs every holder, so neither machine can compact. SQLite
   files must not be shared anyway.
 - `searchidx_*` tables are not an API. A schema change bumps `SCHEMA` and means
-  `drop` and rebuild (`DESIGN.md:105-107`).
+  `drop` and rebuild (`DESIGN.md` "The index (`searchidx_*`)").
 - A zero query vector is not an error: every cosine is 0. `add` refuses zero
   document vectors.
 
 ## Testing an integration
 
 - **Stub the embedder deterministically.** Hash words with sha256, never `hash()`, which
-  `PYTHONHASHSEED` changes (`tests/conftest.py:18-48`; ROADMAP.md NEXT-4 would ship one). Count
+  `PYTHONHASHSEED` changes (`StubEmbedder` in `tests/conftest.py`; ROADMAP.md NEXT-4 would ship one). Count
   texts per call to prove that nothing is embedded twice. Raise `EmbedderUnavailable` to test
   degrading.
 - **Replay your host's lifecycle, not only the API.** Delete the database and re-ingest,
@@ -585,10 +588,10 @@ assert dv.vectors[dv.ids.index("beta")].tolist() == [0.0, 0.0, 1.0, 0.0]  # root
   path. Its test now replays that lifecycle as a Hypothesis state machine
   (`tests/test_example_stream_archiver.py`, `HostLifecycle`).
 - **Read through `mode=ro` connections** in tests, as production readers do
-  (`tests/test_example_stream_archiver.py:79-82`).
+  (`_reader` in `tests/test_example_stream_archiver.py`).
 - **Check your scope builder with the scope law:** `matches(ix, q, scope=s) == matches(ix, q) &
   s` for every filter you offer. The library checks the nested-scope form
-  (`tests/test_properties.py:238-239`).
+  (`test_metamorphic_search_laws` in `tests/test_properties.py`).
 - **Assert order within one list and thresholds on `cosine`.** Never compare scores across
   lists.
 - **Seed at least 10 matching documents** when a test means AND semantics through `search`, or
@@ -602,13 +605,14 @@ ROADMAP.md "Non-goals reaffirmed" gives the reasons. In your application:
 
 - **Raw FTS5 syntax, per-field weights, cursors, totals:** use your own FTS5 table
   (stream-archiver's `items_fts`). For a total, use `len(matches())`. For paging, grow `n` on
-  a keyword-only search, which is prefix-stable (`tests/test_properties.py:235-236`). Hybrid
+  a keyword-only search, which is prefix-stable (`test_metamorphic_search_laws` in `tests/test_properties.py`). Hybrid
   search has top-`n` only.
 - **Date-sorted results:** take the id set from `matches()` and order it in SQL.
 - **Similarity floor, semantic-only mode, recency weighting:** filter on `Hit.cosine` and
   re-sort by your own fields. A semantic-only mode is host code.
 - **Embedder clients, retries, latches, rate limits, parallel embedding:** write an `Embedder`
-  (the example's is about 20 lines). No bundled embedders (`tests/test_ratchets.py:106-112`).
+  (the example's is about 20 lines). No bundled embedders (`test_no_bundled_embedders_or_presets` in
+  `tests/test_ratchets.py`).
 - **The index file** (staging, swap, WAL, backups): your storage layer. siftd stages a database
   per rebuild and swaps it in.
 - **Tags, relations, dates, platforms:** build `scope` from your catalog.

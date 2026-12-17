@@ -1,22 +1,22 @@
 # ftsvec API reference
 
-The public surface is `__all__` (`src/ftsvec/__init__.py:22-44`). `tests/test_docs.py` keeps this
+The public surface is `__all__` (`src/ftsvec/__init__.py`). `tests/test_docs.py` keeps this
 file and `__all__` in step, and the public members of `Index` and `VectorStore` with it. Line
 references are to `src/ftsvec/`.
 
 Import from `ftsvec`. The modules `ftsvec.index`, `ftsvec.store`, `ftsvec.search`,
 `ftsvec.vectors`, `ftsvec.rank`, `ftsvec.query`, `ftsvec.keys`, `ftsvec.window` and
 `ftsvec.types` have no leading underscore, but only `__all__` is ratcheted
-(`tests/test_ratchets.py:173-196`), so they are not a contract. The `searchidx_*` tables and
+(`test_public_surface` in `tests/test_ratchets.py`), so they are not a contract. The `searchidx_*` tables and
 the files under a store root are formats (`DESIGN.md` "On-disk formats"), not an API. The
 ranking constants are fixed, not parameters.
 
-Requirements: Python 3.12+, NumPy 2.0+ (`pyproject.toml:9-10`), and an SQLite build with FTS5
+Requirements: Python 3.12+, NumPy 2.0+ (`pyproject.toml`), and an SQLite build with FTS5
 and `json_each`.
 
 ## Transactions
 
-- Nothing here calls `commit()` on your connection (`DESIGN.md:232-234`).
+- Nothing here calls `commit()` on your connection (`DESIGN.md` "Local invariants", Caller owns transactions).
 - `Index.put`, `Index.delete` and `Index.embed_missing` write inside your transaction (with
   Python's default isolation, the first write opens one) and leave it open.
 - `Index.ensure_schema` and `drop` run under a savepoint. Inside your
@@ -65,8 +65,8 @@ def ensure_schema(cls, conn: sqlite3.Connection) -> Index
 
 Creates the index if `searchidx_meta` is absent: five tables, the FTS5 table (tokenizer
 `porter unicode61 remove_diacritics 2`), one SQL index, two sync triggers, and the meta rows
-`schema = "1"`, `generation = "0"` and `holder = secrets.token_hex(16)` (`index.py:28-45`,
-`:123-138`). An existing index is left alone. Returns `Index(conn)`.
+`schema = "1"`, `generation = "0"` and `holder = secrets.token_hex(16)` (`_TABLES` and
+`Index.ensure_schema` in `index.py`). An existing index is left alone. Returns `Index(conn)`.
 
 Raises `SchemaMismatch` for an existing index of another version, and
 `sqlite3.OperationalError` on a read-only connection or an SQLite without FTS5.
@@ -278,7 +278,8 @@ Under the store's write lock:
    table, records where every row moved, bumps the epoch and commits. It then unlinks only the
    files of epochs up to the old one.
 
-Readers in other processes keep working across it (`DESIGN.md:192-208`). Commit your index
+Readers in other processes keep working across it (`DESIGN.md` "Single-snapshot reads across
+both databases"). Commit your index
 writes first. Do not compact while another writer holds an uncommitted index transaction.
 
 #### `VectorStore.holders`
@@ -351,7 +352,7 @@ Guarantees (`DESIGN.md` "Local invariants"): one hit per doc. Scores never rise 
 `Hit.anchor in Hit.anchors` for every hit whose chunk has an anchor; a chunk put with
 `anchors=()` gives `anchor == ""` and `anchors == ()` (ROADMAP.md NOW-6). Ties break on doc id, then chunk order, under any `PYTHONHASHSEED`.
 No writes to either database. The parameter set stays `{index, q, n, scope, store, fusion}`
-(`tests/test_ratchets.py:166-170`).
+(`test_search_knobs` in `tests/test_ratchets.py`).
 
 ### `matches`
 
@@ -385,7 +386,7 @@ The AND form of `q` as an FTS5 MATCH expression, or `None` when `q` has no word.
 The grammar is `word | word* | "phrase" | "phrase"*`, where `word` is `\w+`.
 Everything else, an unclosed `"` included, separates terms. Every term is emitted quoted, so
 FTS5 operators are searched for literally. Never raises. FTS5 accepts every
-string it returns (`tests/test_properties.py:50`).
+string it returns (`test_total_query_grammar` in `tests/test_properties.py`).
 
 ## Vectors
 

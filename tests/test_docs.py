@@ -110,3 +110,41 @@ def test_no_markdown_file_names_a_local_path() -> None:
     assert "README.md" in names, "no README.md listed: the check would pass on nothing"
     leaks = {name: m.group() for name in names if (m := _LOCAL_PATH.search((ROOT / name).read_text()))}
     assert not leaks, leaks
+
+
+#: A citation by line number: ``path:12`` or ``path:12-20`` where ``path`` is a file in this repo
+#: (from the root, ``src/ftsvec`` or ``tests``), or a bare ``:12`` continuing one.
+_LINE_CITE = re.compile(r"([\w./-]+):\d+(?:-\d+)?|`:\d+(?:-\d+)?`")
+#: A DESIGN.md section cited by its heading: ``DESIGN.md "Local invariants"``.
+_DESIGN_SECTION = re.compile(r'DESIGN\.md`?\s+"([^"]+)"')
+
+
+def _line_citations(text: str) -> list[str]:
+    return [
+        m.group()
+        for m in _LINE_CITE.finditer(text)
+        if m.group(1) is None or any((ROOT / base / m.group(1)).is_file() for base in ("", "src/ftsvec", "tests"))
+    ]
+
+
+def test_markdown_cites_symbols_not_line_numbers() -> None:
+    """Line numbers drift with every edit above them, and nothing notices: cite a function, test or
+    constant by name, or a DESIGN.md section by its heading."""
+    assert _line_citations("`index.py:12`, `:14-15` and dev:3, not `hn:story:9` or host:80") == [
+        "index.py:12",
+        "`:14-15`",
+        "dev:3",
+    ]
+    found = {name: c for name in _markdown_files(ROOT) if (c := _line_citations((ROOT / name).read_text()))}
+    assert not found, found
+
+
+def test_every_design_section_cited_by_name_exists() -> None:
+    headings = {" ".join(h.split()) for h in re.findall(r"^#+ (.+)$", (ROOT / "DESIGN.md").read_text(), re.M)}
+    cited = {
+        (name, " ".join(m.group(1).split()))
+        for name in _markdown_files(ROOT)
+        for m in _DESIGN_SECTION.finditer((ROOT / name).read_text())
+    }
+    assert cited, "no DESIGN.md section is cited by name: has the form changed?"
+    assert {c for c in cited if c[1] not in headings} == set()
