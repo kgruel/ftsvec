@@ -190,8 +190,7 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
         )
     ]
     budget = max_texts
-    embedded, reused = 0, set()
-    bump_in_open_transaction = False
+    embedded, reused, bumped = 0, set(), False
     for i in range(0, len(todo), _DOC_BATCH):
         batch = todo[i : i + _DOC_BATCH]
         chunks = conn.execute(
@@ -224,9 +223,9 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
             conn.executemany(
                 "INSERT OR REPLACE INTO searchidx_vrows (doc, space, epoch, rows) VALUES (?, ?, ?, ?)", maps
             )
-            if not bump_in_open_transaction:
+            if not bumped or not conn.in_transaction:
                 index._bump()
-            bump_in_open_transaction = conn.in_transaction
+                bumped = True
     vectored = conn.execute("SELECT COUNT(*) FROM searchidx_vrows WHERE space = ?", (store.space,)).fetchone()[0]
     docs = conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
     return Coverage(docs=docs, vectored=vectored, embedded=embedded, reused=len(reused))

@@ -434,7 +434,6 @@ def test_an_outside_reader_never_sees_two_reads_under_one_generation(
         vectors_mod._DOC_BATCH = old_batch
 
 
-@pytest.mark.xfail(strict=True, reason="embed_missing skips the bump once its transaction is committed under it")
 def test_embed_missing_bumps_again_after_its_transaction_is_committed_under_it(tmp_path: Path) -> None:
     old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, 1
     try:
