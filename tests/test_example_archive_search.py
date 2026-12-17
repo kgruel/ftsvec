@@ -137,6 +137,22 @@ def test_embed_pending_commits_before_it_compacts(setup) -> None:
     assert isinstance(again, ftsvec.Coverage) and (again.vectored, again.embedded, transport.calls) == (4, 0, calls)
 
 
+class _CommitFails(sqlite3.Connection):
+    def commit(self) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+
+def test_a_commit_that_fails_in_embed_pending_compacts_nothing(setup) -> None:
+    path, _transport, vectors = setup
+    writer = sqlite3.connect(path, factory=_CommitFails)
+    edited = sa.Item("reddit", "post", "9", "Beacon rebuilt", "Entirely new words.", "keeper", "")
+    sa.index_items(writer, "reddit", [edited], dirty=[("post", "9")])
+    with pytest.raises(sqlite3.OperationalError):
+        sa.embed_pending(writer, vectors)
+    writer.rollback()
+    assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
+
+
 def test_outage_degrades_without_retrying(setup) -> None:
     path, transport, vectors = setup
     transport.status = 429
