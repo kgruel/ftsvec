@@ -57,7 +57,7 @@ is its MMR score at selection, capped at the preceding hit's score so scores
 never rise even across deepening boundaries. Recalled documents without vectors
 follow the vector picks with negative scores (`-1 - i`).
 
-To guarantee `Hit.anchor in Hit.anchors`, a narrow hit pairs the chosen chunk
+To keep `Hit.anchor in Hit.anchors`, a narrow hit pairs the chosen chunk
 with the best matching keyword unit whose anchor that chunk covers; if none of
 the chunk's anchors matched by keyword, the hit shows the chunk's own text with
 no snippet marks.
@@ -242,7 +242,8 @@ Enforced by tests in `tests/` and the formal model in `specs/`:
 - **Monotonicity and list growth.** `narrow` recalls `max(40, n)` docs and its
   deepening only appends; `rrf` lists start at `max(300, 3n)` and deepen until
   `n` docs are found; scores never rise along any result list;
-  `Hit.anchor in Hit.anchors` holds for every hit.
+  `Hit.anchor in Hit.anchors` holds for every hit whose chunk has an anchor (a
+  chunk put with `anchors=()` gives `anchor == ""` and `anchors == ()`).
 - **Property-tested laws.** Verified with Hypothesis against a stub embedder
   and stateful oracle: irrelevance, filter monotonicity, graceful degradation,
   determinism and cache transparency, content addressing, and grammar totality.

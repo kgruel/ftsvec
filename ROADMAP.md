@@ -111,7 +111,9 @@ checking this file)
 - `Hit.anchor in Hit.anchors` "for every hit" (`types.py:78-79`, DESIGN.md:241, README): a
   `Chunk` put with `anchors=()` gives `anchor == ""` and `anchors == ()` under both fusions.
   `window()` never makes one. Either `put` refuses an anchorless chunk (a behaviour change) or
-  the claim is scoped to chunks with an anchor. The owner decides.
+  the claim is scoped to chunks with an anchor. The claim is now scoped in docs/api.md,
+  DESIGN.md and the `Hit` docstring, paired with a property in `tests/test_claims.py`, so the
+  docs are true today. Whether `put` should refuse instead is still the owner's call.
 
 This change fixes documentation errors in place: README (`Remainder.unvectored`, `generation`),
 DESIGN.md (`n` and leading hits applies to keyword-only search; which directory is fsynced),

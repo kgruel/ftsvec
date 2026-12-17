@@ -1,7 +1,8 @@
 """Public claims checked against the code: each test pairs a documented claim with a property
 that exercises it, so a docstring cannot promise what the code does not keep.
 
-ROADMAP.md NOW-3, NOW-5 and NOW-6 (the ``window`` and ``match_units`` parts).
+ROADMAP.md NOW-3, NOW-5 and NOW-6, and what the docs say of a handle kept across a rebuild and of
+``Coverage.reused``.
 """
 
 from __future__ import annotations
@@ -99,3 +100,67 @@ def test_a_stale_handle_says_what_it_saw() -> None:
     with pytest.raises(RuntimeError, match=r"ensure_schema"):
         Index(sqlite3.connect(":memory:")).put("x", [], [])
     assert ftsvec.Index(conn).present
+
+
+@S
+@given(
+    docs=st.lists(
+        st.lists(st.tuples(st.sampled_from(WORDS), st.lists(st.sampled_from(("a", "b")), max_size=2)), max_size=3),
+        min_size=1,
+        max_size=5,
+    ),
+    q=st.sampled_from(WORDS),
+    fusion=st.sampled_from(("narrow", "rrf")),
+)
+def test_a_hit_anchor_is_one_of_its_anchors_when_the_chunk_has_one(
+    docs: list[list[tuple[str, list[str]]]], q: str, fusion: str
+) -> None:
+    """The claim, scoped (ROADMAP.md NOW-6): ``anchor in anchors`` whenever the chunk has an
+    anchor; a chunk put with ``anchors=()`` gives ``anchor == ""``."""
+    with tempfile.TemporaryDirectory() as d:
+        ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+        for i, chunks in enumerate(docs):
+            units = [Unit("a", " ".join(w for w, _ in chunks) or "empty"), Unit("b", "keeper")]
+            ix.put(f"d{i}", units, [Chunk(w, tuple(dict.fromkeys(a))) for w, a in chunks])
+        store = VectorStore(Path(d) / "v", StubEmbedder())
+        ix.embed_missing(store)
+        for h in search(ix, q, store=store, fusion=fusion)[0]:  # type: ignore[arg-type]
+            assert h.anchor in h.anchors if h.anchors else h.anchor == "", h
+    assert "always one of" not in _said(ftsvec.Hit)
+
+
+def test_a_handle_kept_across_a_rebuild_writes_and_names_the_old_holder(tmp_path: Path) -> None:
+    """What the guide says of a handle kept across ``drop`` and ``ensure_schema``."""
+    conn = sqlite3.connect(":memory:")
+    kept = Index.ensure_schema(conn)
+    ftsvec.drop(conn)
+    new = Index.ensure_schema(conn)
+    assert kept.present and kept.holder != new.holder
+    kept.put("x", [Unit("u", "harbour")], [Chunk("harbour", ("u",))])
+    assert ftsvec.matches(Index(conn), "harbour") == {"x"}
+    store = VectorStore(tmp_path / "v", StubEmbedder())
+    kept.embed_missing(store)
+    assert store.holders() == {kept.holder}
+    with pytest.raises(ValueError, match="missing"):
+        store.compact(Index(conn))
+
+
+@S
+@given(texts=st.lists(st.sampled_from(WORDS), min_size=1, max_size=8), batch=st.integers(1, 4))
+def test_reused_counts_texts_an_earlier_batch_of_the_call_embedded(texts: list[str], batch: int) -> None:
+    """``Coverage.reused`` on a fresh store: the distinct texts found stored when their batch looked,
+    which are those an earlier batch embedded, so a text read in two batches is in both counts."""
+    from ftsvec import vectors as vectors_mod
+
+    old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+            for i, text in enumerate(texts):
+                ix.put(f"d{i:02d}", [Unit("u", text)], [Chunk(text, ("u",))])
+            cov = ix.embed_missing(VectorStore(Path(d) / "v", StubEmbedder()))
+        batches = [set(texts[i : i + batch]) for i in range(0, len(texts), batch)]
+        later = {t for j, b in enumerate(batches) for t in b if any(t in e for e in batches[:j])}
+        assert (cov.embedded, cov.reused) == (len(set(texts)), len(later))
+    finally:
+        vectors_mod._DOC_BATCH = old_batch

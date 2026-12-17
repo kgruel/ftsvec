@@ -60,7 +60,8 @@ class Chunk:
 
 @dataclass(frozen=True, slots=True)
 class Coverage:
-    """What ``embed_missing`` left: docs in the index, docs with vectors, texts embedded now, texts reused."""
+    """What ``embed_missing`` left: docs in the index, docs with vectors, texts embedded now, and
+    texts reused (found stored when their 256-doc batch looked, an earlier batch's embeds included)."""
 
     docs: int
     vectored: int
@@ -75,8 +76,9 @@ class Hit:
     ``score`` orders this one list (it never rises along it) and means nothing across
     lists. ``anchors``/``kind`` come from the hit's chunk; a hit with no chunk (found
     by keyword only) has ``anchors == (anchor,)`` and ``kind == ""``. ``anchor`` is
-    always one of ``anchors``: the best keyword unit's anchor among those the chunk
-    covers, else the chunk's first anchor. ``text``/``marks`` come from that same
+    one of ``anchors`` whenever the chunk has an anchor: the best keyword unit's anchor
+    among those the chunk covers, else the chunk's first anchor. A chunk put with
+    ``anchors=()`` gives ``anchor == ""`` and ``anchors == ()``. ``text``/``marks`` come from that same
     keyword unit (a snippet; ``marks`` are ``(start, end)`` character offsets into
     ``text``); a hit with no keyword unit carries its chunk's text and no marks.
     ``via`` says how the doc was found, which a chunk with no matching unit does

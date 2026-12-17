@@ -462,10 +462,12 @@ ftsvec.search(ix, "harbour", store=ftsvec.VectorStore(Path("vectors"), primed))
 assert Spy.seen == [True, False]
 ```
 
-**An `Index` is a snapshot of its meta.** `present` and `holder` are read at construction
-. A handle built before `ensure_schema`, or kept across a rebuild, reads as
-empty or names the old holder. A write through it raises `RuntimeError`, saying the handle saw
-no index when it was built: write through the `Index` that `ensure_schema` returns.
+**An `Index` is a snapshot of its meta.** `present` and `holder` are read at construction.
+A handle built before `ensure_schema` reads as empty, and a write through it raises
+`RuntimeError`, saying the handle saw no index when it was built: write through the `Index`
+that `ensure_schema` returns. A handle kept across `drop` and `ensure_schema` is not caught: its
+writes land in the new index, but it names the old holder, so its `embed_missing` registers that
+holder and `compact` refuses until you `forget` it. Build a new `Index(conn)` after a rebuild.
 
 ```python runnable
 other = sqlite3.connect("other.db")

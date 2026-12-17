@@ -49,7 +49,9 @@ only, so it is safe on `mode=ro` and `query_only` connections and on a database 
 
 `present` and `holder` are read once, at construction. A handle built
 before `ensure_schema` stays `present == False` and reads as empty. A handle kept across a
-rebuild names the old holder.
+rebuild stays `present == True` and names the old holder: its writes land in the new index, and
+its `embed_missing` registers the old holder, which `compact` then requires until you `forget`
+it.
 
 Raises `SchemaMismatch` when the database holds an index of another schema version. SQLite
 errors propagate.
@@ -157,7 +159,10 @@ Gives every doc vectors in `store`'s space, embedding only the texts that the st
    With no transaction open on your connection, each batch commits on its own and bumps.
 
 Returns `Coverage(docs, vectored, embedded, reused)`: docs in the index, docs with a row map in
-this space, texts embedded by this call, and distinct texts found already stored. `vectored`
+this space, texts embedded by this call, and distinct texts found already stored when their
+batch looked them up. A text that an earlier batch of the same call embedded counts there too,
+so `embedded + reused` can exceed the distinct texts the call read (more than 256 docs sharing
+a text). `vectored`
 counts row maps whether or not they resolve in this store. `Index.coverage` counts those that
 do. The two differ under ROADMAP.md NOW-1.
 
@@ -345,7 +350,8 @@ Raises:
 - SQLite errors.
 
 Guarantees (`DESIGN.md` "Local invariants"): one hit per doc. Scores never rise along the list.
-`Hit.anchor in Hit.anchors`. Ties break on doc id, then chunk order, under any `PYTHONHASHSEED`.
+`Hit.anchor in Hit.anchors` for every hit whose chunk has an anchor; a chunk put with
+`anchors=()` gives `anchor == ""` and `anchors == ()` (ROADMAP.md NOW-6). Ties break on doc id, then chunk order, under any `PYTHONHASHSEED`.
 No writes to either database. The parameter set stays `{index, q, n, scope, store, fusion}`
 (`tests/test_ratchets.py:166-170`).
 
@@ -464,7 +470,7 @@ anchors in order, each once, and its `kind` is `""`. Empty and whitespace-only u
 | `docs` | `int` | Docs in the index |
 | `vectored` | `int` | From `embed_missing`: docs with a row map in the store's space. From `coverage`: docs whose vectors resolve in the store |
 | `embedded` | `int` | Texts embedded by this `embed_missing` call (`0` from `coverage`) |
-| `reused` | `int` | Distinct texts that this call found already stored (`0` from `coverage`) |
+| `reused` | `int` | Distinct texts that this call found already stored when their batch looked them up, an earlier batch's embeds included (`0` from `coverage`) |
 
 ### `Hit`
 
