@@ -202,6 +202,16 @@ def test_the_fence_reader_finds_indented_tilde_and_long_fences() -> None:
     assert _outside_fences(text).splitlines()[3] == ""
 
 
+def test_a_tab_may_end_a_python_fence_s_language() -> None:
+    assert _python_fences("```python\trunnable\nx = 1\n```\n") == [(2, "runnable", "x = 1\n")]
+
+
+def test_a_python_fence_in_a_blockquote_is_named() -> None:
+    """The fence reader does not read blockquotes, so such a fence would be neither marked nor run."""
+    text = "> ```python runnable\n> x = 1\n> ```\n```python runnable\n```\n>> ~~~py\n"
+    assert _quoted_python_fences(text) == [1, 6]
+
+
 def test_an_empty_fence_blanks_only_its_own_lines() -> None:
     text = "intro\n```\n```\n[after](docs/x.md)\n"
     assert _outside_fences(text).splitlines() == ["intro", "", "", "[after](docs/x.md)"]
