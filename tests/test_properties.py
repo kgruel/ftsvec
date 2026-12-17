@@ -14,7 +14,18 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from ftsvec import Chunk, Index, Unit, VectorStore, doc_vectors, matches, parse_query, search, window
+from ftsvec import (
+    Chunk,
+    EmbedderUnavailable,
+    Index,
+    Unit,
+    VectorStore,
+    doc_vectors,
+    matches,
+    parse_query,
+    search,
+    window,
+)
 from ftsvec import store as store_mod
 from ftsvec import vectors as vectors_mod
 from ftsvec.keys import chunk_key, space_id
@@ -388,11 +399,15 @@ _WRITER_MODES = {"default": {}, "autocommit": {"autocommit": True}, "isolation_l
 
 @pytest.mark.parametrize("mode", list(_WRITER_MODES))
 @S
-@given(n_docs=st.integers(2, 9), batch=st.integers(1, 4))
-def test_an_outside_reader_never_sees_two_reads_under_one_generation(mode: str, n_docs: int, batch: int) -> None:
+@given(n_docs=st.integers(2, 9), batch=st.integers(1, 4), outage=st.none() | st.integers(0, 8))
+def test_an_outside_reader_never_sees_two_reads_under_one_generation(
+    mode: str, n_docs: int, batch: int, outage: int | None
+) -> None:
     """``generation`` is a cache key: every state another connection can see that shares a
     generation reads the same ``doc_vectors``. The reader looks before the call, at every embed
-    call (between batches) and after the caller commits, whatever the writer's connection mode."""
+    call (between batches) and after the caller commits, whatever the writer's connection mode.
+    An ``outage`` at the embed call of that index stops the run part way, and the caller commits
+    the batches mapped before it, as the stream-archiver example's ``embed_pending`` does."""
     old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -411,11 +426,16 @@ def test_an_outside_reader_never_sees_two_reads_under_one_generation(mode: str, 
             class Watched(StubEmbedder):
                 def embed(self, texts, role):
                     look()
+                    if len(self.batches) == outage:
+                        raise EmbedderUnavailable("outage")
                     return super().embed(texts, role)
 
             store = VectorStore(Path(d) / "v", Watched())
             look()
-            ix.embed_missing(store)
+            try:
+                ix.embed_missing(store)
+            except EmbedderUnavailable:
+                assert outage is not None
             writer.commit()
             look()
             assert {g: len(r) for g, r in reads.items()} == dict.fromkeys(reads, 1), reads
