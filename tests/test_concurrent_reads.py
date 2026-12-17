@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from ftsvec import CompactionContention, Index, Remainder, VectorStore, doc_vectors, match_units, matches, search
+from ftsvec import vectors as vectors_mod
 
 from .conftest import DIM, StubEmbedder, put_text
 
@@ -171,6 +172,45 @@ def test_a_read_in_the_callers_transaction_keeps_vectors_whose_move_map_was_dele
     _compact_past(path, store)
     assert (READS["narrow"](ix, store), READS["coverage"](ix, store)) == before
     conn.rollback()
+
+
+def _move_maps(store: VectorStore) -> list[int]:
+    conn = sqlite3.connect(store._db)
+    try:
+        return [epoch for (epoch,) in conn.execute("SELECT epoch FROM fwd ORDER BY epoch")]
+    finally:
+        conn.close()
+
+
+def test_compact_keeps_the_move_maps_an_index_needs_and_reads_place_rows_by_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, store = _build(tmp_path / "db")
+    conn = sqlite3.connect(path)
+    ix = Index(conn)
+    before = _plain(doc_vectors(ix, store))
+    assert store.compact(ix) == 1
+    store.add(["another orphan text"], np.ones((1, DIM), np.float32))
+    assert store.compact(ix) == 1
+    assert _move_maps(store) == [0, 1]
+
+    by_key: list[int] = []
+    rows_by_key = vectors_mod._rows_by_key
+
+    def spy(index, at, doc, ords):
+        by_key.append(len(doc))
+        return rows_by_key(index, at, doc, ords)
+
+    monkeypatch.setattr(vectors_mod, "_rows_by_key", spy)
+    assert _plain(doc_vectors(ix, store)) == before
+    assert by_key == []
+
+    assert ix.embed_missing(store).embedded == 0
+    conn.commit()
+    store.add(["a third orphan text"], np.ones((1, DIM), np.float32))
+    assert store.compact(ix) == 1
+    assert _move_maps(store) == [2]
+    conn.close()
 
 
 def test_a_read_in_the_callers_transaction_counts_vectors_compacted_away_as_unvectored(tmp_path: Path) -> None:
