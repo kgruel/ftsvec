@@ -213,6 +213,27 @@ def test_compact_keeps_the_move_maps_an_index_needs_and_reads_place_rows_by_them
     conn.close()
 
 
+def test_a_store_writer_commits_while_a_read_reads_the_row_maps(tmp_path: Path) -> None:
+    path, store = _build(tmp_path / "db")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    ix = Index(conn)
+    before = _plain(doc_vectors(ix, store))
+    outcome: list[str] = []
+
+    def trace(sql: str) -> None:
+        if _is_select(sql) and "searchidx_vrows" in sql and not outcome:
+            try:
+                store.add(["a text added mid-read"], np.ones((1, DIM), np.float32))
+                outcome.append("committed")
+            except sqlite3.OperationalError as exc:
+                outcome.append(str(exc))
+
+    conn.set_trace_callback(trace)
+    assert _plain(doc_vectors(ix, store)) == before
+    assert outcome == ["committed"]
+    conn.close()
+
+
 def test_a_read_in_the_callers_transaction_counts_vectors_compacted_away_as_unvectored(tmp_path: Path) -> None:
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
