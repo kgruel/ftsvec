@@ -102,8 +102,6 @@ def header(dim: int, epoch: int) -> bytes:
     return _HEADER.pack(MAGIC, FORMAT, dim, epoch)
 
 
-# Lifted verbatim from siftd src/siftd/storage/embeddings.py at 692be278, so stored
-# rows are bit-identical to the matrix siftd scores today.
 def _normalize_rows_in_place(block: np.ndarray) -> None:
     """L2-normalize each row of ``block`` in place (zero rows stay zero)."""
     norms = np.linalg.norm(block, axis=1, keepdims=True)

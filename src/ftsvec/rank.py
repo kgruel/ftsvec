@@ -13,16 +13,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# Provenance: _top_k is lifted verbatim from siftd src/siftd/storage/embeddings.py at 692be278.
-# mmr is siftd's search.py::mmr_rerank vectorized, and rrf is its api/search.py::_fuse_hybrid
-# over plain tuples. The constants below are siftd's bench results.
-RECALL = 40  # narrow: keyword docs that bound the vector search (siftd presets.py NARROW_RECALL_DEFAULT)
-LAMBDA = 0.7  # narrow: MMR relevance weight (lambda=1 cost 0.034-0.042 composite in siftd's bench)
-POOL = 300  # rrf: depth of each ranked list (siftd api/search.py _RRF_POOL)
-K_KW = 20  # rrf: keyword-list damping (_RRF_K_KW)
-K_VEC = 20  # rrf: vector-list damping (_RRF_K_VEC)
-W_KW = 1.0  # rrf: keyword-list weight (_RRF_W_KW)
-OR_BELOW = 10  # keyword: fall back to OR when AND finds fewer docs (siftd fts.py min_and_hits)
+RECALL = 40  # narrow: keyword docs that bound the vector search
+LAMBDA = 0.7  # narrow: MMR relevance weight (lambda=1 cost 0.034-0.042 composite)
+POOL = 300  # rrf: depth of each ranked list
+K_KW = 20  # rrf: keyword-list damping
+K_VEC = 20  # rrf: vector-list damping
+W_KW = 1.0  # rrf: keyword-list weight
+OR_BELOW = 10  # keyword: fall back to OR when AND finds fewer docs
 
 
 def _top_k(scores: np.ndarray, limit: int) -> np.ndarray:

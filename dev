@@ -4,7 +4,7 @@
 #
 #   setup    create .venv with Python 3.12 and the dev dependencies (uv sync)
 #   lint     ty check + ruff check (with autofix) + ruff format
-#   test     the default suite (no siftd, no network); extra args go to pytest
+#   test     the default suite (no parity lane, no network); extra args go to pytest
 #   check    lint without fixing, then the default suite (plus specs/ if spock is installed)
 #   spec     run formal protocol models in specs/ via spock test
 #   parity   the parity lane against a siftd checkout on the frozen snapshot;

@@ -1,6 +1,6 @@
-"""The non-siftd consumer sketch (examples/stream_archiver_search.py), run end to end.
+"""The archive consumer sketch (examples/archive_search.py), run end to end.
 
-The catalog here is a minimal stand-in for stream-archiver's: a ``catalog_keys`` table,
+The catalog here is a minimal stand-in for a real archive's: a ``catalog_keys`` table,
 a WAL-mode writer, ``mode=ro`` readers with ``sqlite3.Row`` rows, and an injected
 HTTP transport that records every call so the no-retry rule can be checked.
 """
@@ -24,11 +24,11 @@ import ftsvec
 
 from .conftest import StubEmbedder
 
-_PATH = Path(__file__).parent.parent / "examples" / "stream_archiver_search.py"
-_spec = importlib.util.spec_from_file_location("stream_archiver_search", _PATH)
+_PATH = Path(__file__).parent.parent / "examples" / "archive_search.py"
+_spec = importlib.util.spec_from_file_location("archive_search", _PATH)
 assert _spec and _spec.loader
 sa = importlib.util.module_from_spec(_spec)
-sys.modules["stream_archiver_search"] = sa
+sys.modules["archive_search"] = sa
 _spec.loader.exec_module(sa)
 
 
@@ -193,7 +193,7 @@ def test_rebuilding_one_platform_leaves_the_other(setup, tmp_path: Path) -> None
 
 
 def _delete_catalog(path: Path) -> None:
-    """stream-archiver's rebuild rule for a derived database: delete it (and its WAL files)."""
+    """the host's rebuild rule for a derived database: delete it (and its WAL files)."""
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
 
@@ -239,7 +239,7 @@ def _st_items(platform: str) -> st.SearchStrategy[dict[tuple[str, str], sa.Item]
 
 
 class HostLifecycle(RuleBasedStateMachine):
-    """stream-archiver's lifecycle around the example: per-platform rebuilds, incremental passes,
+    """the host's lifecycle around the example: per-platform rebuilds, incremental passes,
     prunes, deleting search.db and re-ingesting, and embed_pending at the end of each ingest.
 
     After every embed_pending: it returned Coverage (never raised), every item with prose is
@@ -360,7 +360,7 @@ TestHostLifecycle = HostLifecycle.TestCase
 TestHostLifecycle.settings = settings(max_examples=30, stateful_step_count=12, deadline=None)
 
 
-#: strange-loops-refined's typed-reference prefix: the platform is the prefix of every item key.
+#: typed-reference prefix: the platform is the prefix of every item key.
 PREFIX = r"[a-z][a-z0-9-]*"
 _st_platform = st.from_regex(rf"\A{PREFIX}\Z")
 _st_item_type = st.text(min_size=1).filter(lambda t: ":" not in t)
@@ -394,7 +394,7 @@ def test_identity_ignores_the_endpoint_host() -> None:
 
 
 def test_the_example_runs_as_a_script() -> None:
-    """``python examples/stream_archiver_search.py`` runs its demo end to end."""
+    """``python examples/archive_search.py`` runs its demo end to end."""
     import subprocess
 
     out = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, check=True).stdout

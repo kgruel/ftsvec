@@ -1,15 +1,14 @@
-"""A second consumer: semantic ``search_archive`` for stream-archiver, sketched without touching it.
+"""A second consumer: semantic ``search_archive`` over an archive catalog, sketched without touching it.
 
-The shapes follow stream-archiver's catalog (``common/src/stream_archiver_common/query.py``
-at e616a4b): an item is keyed by ``(platform, item_type, item_id)``, its doc id is the item
+The shapes follow a typical archive catalog: an item is keyed by ``(platform, item_type, item_id)``, its doc id is the item
 key ``platform:item_type:item_id`` (``item_key``), and it indexes four
 fields (title, body, author, keywords); ``catalog_keys`` lists every item of a platform;
 a rebuild replaces one platform; an incremental pass replaces the dirty keys; readers open
 the catalog ``mode=ro`` with ``row_factory = sqlite3.Row``.
 
-What the sketch keeps from stream-archiver's rules:
+What the sketch keeps from the host's rules:
 
-* **No retry loops.** A 429 or 5xx from the embedding endpoint raises
+* **No retries.** A 429 or 5xx from the embedding endpoint raises
   ``EmbedderUnavailable`` at once: search answers by keyword and says why, and
   ``embed_pending`` stops where it is (the next run resumes, embedding nothing twice).
   A 401 or 403 is not an outage. It raises ``EmbedderRefused`` for the operator, the
@@ -53,7 +52,7 @@ import numpy as np
 
 import ftsvec
 
-#: ``post(path, payload) -> (status, body)``: stream-archiver's own HTTP client, injected.
+#: ``post(path, payload) -> (status, body)``: the host's own HTTP client, injected.
 Post = Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]]
 
 
@@ -96,7 +95,7 @@ class HttpEmbedder:
         return np.array([row["embedding"] for row in body["data"]], dtype=np.float32)
 
 
-#: The platform is the prefix of a strange-loops-refined typed reference.
+#: The platform is the prefix of a typed reference.
 _PLATFORM = re.compile(r"[a-z][a-z0-9-]*")
 
 

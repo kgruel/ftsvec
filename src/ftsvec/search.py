@@ -106,7 +106,6 @@ def _keyword_docs(conn, q: str, among: np.ndarray | None, want: int) -> tuple[li
     return _doc_recall(conn, anyof, among, want), anyof, True
 
 
-# Lifted verbatim from siftd src/siftd/api/search.py at 692be278.
 def _normalize_fts_score(rank: float) -> float:
     """Map a bm25 rank to a bounded (0,1) score, monotone-increasing with quality.
 
@@ -221,7 +220,7 @@ def _query_vector(store: VectorStore, q: str, dim: int) -> np.ndarray:
         norm = np.linalg.norm(vec[0])
     if not (np.isfinite(vec).all() and np.isfinite(norm)):
         raise ValueError("embedder returned a query vector that is not finite or whose length overflows float32")
-    return vec[0] / norm if norm > 0 else np.zeros(dim, dtype=np.float32)  # zero scores everywhere, as siftd
+    return vec[0] / norm if norm > 0 else np.zeros(dim, dtype=np.float32)  # zero scores everywhere
 
 
 def search(

@@ -1,6 +1,6 @@
 """A read sees one snapshot, however a writer interleaves with it.
 
-siftd and stream-archiver read through ``mode=ro`` connections to WAL databases that
+Hosts read through ``mode=ro`` connections to WAL databases that
 another process writes. A search runs several statements; without a read transaction
 each one sees the latest commit, so a writer committing between two of them tore the
 search (KeyError on a doc ord, None from a chunk lookup), and a compaction landing

@@ -30,7 +30,6 @@ _DOC_BATCH = 256
 _EMBED_BATCH = 64
 #: Below this share of the store's rows, score only the selected rows (gather);
 #: above it, score every row and pick.
-# Provenance: the share is siftd's _MASK_SCOPE_SHARE, same measurement.
 _GATHER_SHARE = 0.15
 #: How many times a read starts again when compactions keep dropping vectors its
 #: index snapshot refers to before it can read the store.
@@ -244,7 +243,6 @@ def doc_vectors(
     of them, or when ``kinds`` is None), normalised, float32. ``chunks`` counts all its vectored
     chunks. Docs with no vectors are absent.
     """
-    # Provenance: the block arithmetic follows siftd's storage/embeddings.py::conversation_vectors at 692be278.
     empty = DocVectors([], np.empty((0, 0), dtype=np.float32), np.empty(0, dtype=np.int64))
     if not index.present:
         return empty

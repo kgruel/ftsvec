@@ -11,6 +11,7 @@ import ast
 import os
 import re
 import subprocess
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -163,11 +164,12 @@ def test_every_design_section_cited_by_name_exists() -> None:
     assert {c for c in cited if c[1] not in headings} == set()
 
 
-#: Other projects and sibling libraries: the docs of this library never name them. Hyphen,
-#: underscore and space spellings all match.
+#: Other projects and sibling libraries: this library's docs, examples and source comments never
+#: name them (``ftsvec`` itself is fine). Hyphen, underscore and space spellings all match; the
+#: ordinary words ``loops``, ``painted`` and ``atlas`` match as whole words only.
 _OTHER_PROJECT = re.compile(
-    r"siftd|stream[-_ ]?archiver|strange[-_ ]?loops|archpin|faceplate|harnesslog|platmap|rawcask"
-    r"|derived[-_ ]?cache|jarlift",
+    r"siftd|stream[-_ ]?archiver|strange[-_ ]?loops|rex[-_ ]?desk|millwork|archpin|faceplate|harnesslog"
+    r"|platmap|rawcask|derived[-_ ]?cache|jarlift|\b(?:loops|painted|atlas)\b",
     re.I,
 )
 #: ``(file, matched text)`` pairs allowed to name another project, each with a one-line reason.
@@ -175,36 +177,55 @@ _OTHER_PROJECT = re.compile(
 OTHER_PROJECT_ALLOWED: dict[tuple[str, str], str] = {}
 
 
+def _comments(path: Path) -> dict[int, str]:
+    """Every ``#`` comment of a Python file, by line number."""
+    with path.open("rb") as f:
+        return {t.start[0]: t.string for t in tokenize.tokenize(f.readline) if t.type == tokenize.COMMENT}
+
+
+def _python_files(root: Path) -> list[Path]:
+    return sorted(p for base in ("src", "examples") for p in (root / base).rglob("*.py"))
+
+
 def _doc_texts() -> dict[str, str]:
-    """Tracked Markdown outside tests, scripts and examples, and every docstring and ``#:`` attribute
-    doc in ``src/``, keyed by ``file``, ``file:module`` or ``file:owner:line``. The line keeps two
-    methods of one name apart."""
+    """Tracked Markdown outside tests and scripts, the file names under ``examples/``, every
+    docstring in ``src/`` and ``examples/``, and every ``#`` comment there, keyed by ``file``,
+    ``file:module``, ``file:owner:line`` or ``file:#:line``. The line keeps two methods of one
+    name apart."""
     texts = {
         name: (ROOT / name).read_text()
         for name in _markdown_files(ROOT)
-        if name.split("/")[0] not in ("tests", "scripts", "examples")
+        if name.split("/")[0] not in ("tests", "scripts")
     }
-    for path in sorted((ROOT / "src").rglob("*.py")):
+    for path in sorted((ROOT / "examples").rglob("*")):
         rel = path.relative_to(ROOT).as_posix()
-        source = path.read_text()
-        tree = ast.parse(source)
+        if "__pycache__" not in rel:
+            texts[f"{rel}"] = texts.get(rel, "") + "\n" + rel
+    for path in _python_files(ROOT):
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 doc = ast.get_docstring(node, clean=False)
                 if doc is not None:
                     owner = f"{node.name}:{node.lineno}" if not isinstance(node, ast.Module) else "module"
                     texts[f"{rel}:{owner}"] = doc
-        for n, line in enumerate(source.splitlines(), 1):
-            if line.lstrip().startswith("#:"):
-                texts[f"{rel}:#:{n}"] = line
+        for n, comment in _comments(path).items():
+            texts[f"{rel}:#:{n}"] = comment
     return texts
 
 
 def test_docs_name_no_other_project() -> None:
-    """A library's docs are a stand-alone reference. Composability is explained elsewhere."""
+    """A library's docs, examples and source comments are a stand-alone reference. Composability
+    is explained elsewhere. The comparison lane (tests/, scripts/) is exempt."""
     texts = _doc_texts()
     assert "README.md" in texts and "src/ftsvec/rank.py:module" in texts, "the listing found nothing to check"
-    assert _OTHER_PROJECT.search("a Stream_Archiver and derived cache"), "the pattern lost a spelling"
+    assert any(name.startswith("examples/") and ":#:" in name for name in texts), "no example comment was listed"
+    assert any(":#:" in name and name.startswith("src/") for name in texts), "no src comment was listed"
+    assert any(name.startswith("examples/") and name.endswith(".py") for name in texts), "no example file name"
+    for spelling in ("a Stream_Archiver", "rexdesk", "rex-desk", "Millwork", "no loops here", "painted", "atlas"):
+        assert _OTHER_PROJECT.search(spelling), f"the pattern lost {spelling!r}"
+    assert not _OTHER_PROJECT.search("a ftsvec index of the looping, unpainted atlases")
     found = {
         (name.split(":")[0], m.group().lower()) for name, text in texts.items() for m in _OTHER_PROJECT.finditer(text)
     }

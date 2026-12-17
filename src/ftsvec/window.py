@@ -31,7 +31,6 @@ def window(units: Sequence[Unit], *, target: int = 256, max: int = 384, overlap:
 
 
 # fmt: off
-# --- lifted verbatim from siftd src/siftd/embeddings/chunker.py at 692be278 ---
 # Characters per token — the standard English heuristic (~4 chars/token). Deliberately
 # an estimate: the real tokenizer lives in the backend, and every backend's true count
 # differs, so the safety margins (target vs max) absorb the estimator's error.

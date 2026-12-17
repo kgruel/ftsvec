@@ -409,7 +409,7 @@ def test_an_outside_reader_never_sees_two_reads_under_one_generation(
     generation reads the same ``doc_vectors``. The reader looks before the call, at every embed
     call (between batches) and after the caller commits, whatever the writer's connection mode.
     An ``outage`` at the embed call of that index stops the run part way, and the caller commits
-    the batches mapped before it, as the stream-archiver example's ``embed_pending`` does."""
+    the batches mapped before it, as the archive example's ``embed_pending`` does."""
     old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
     try:
         with tempfile.TemporaryDirectory() as d:
