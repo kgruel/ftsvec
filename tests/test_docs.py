@@ -133,6 +133,7 @@ def test_the_listing_names_a_file_as_it_is_on_disk(stem: str) -> None:
 _FENCE_OPEN = re.compile(r"^(?P<indent> *)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>.*)$")
 _PYTHON = {"py", "python", "python3"}
 _NOT_RUNNABLE = re.compile(r"not-runnable:[ \t]*\S")
+_QUOTED_FENCE = re.compile(r"^ {0,3}>[> \t]*(?:`{3,}|~{3,})[ \t]*([^\s`]*)")
 
 
 def _fences(text: str) -> list[tuple[int, str, str]]:
@@ -160,10 +161,19 @@ def _python_fences(text: str) -> list[tuple[int, str, str]]:
     language), and its code."""
     found = []
     for line, info, code in _fences(text):
-        language, _, mark = info.partition(" ")
-        if language.lower() in _PYTHON:
-            found.append((line, mark.strip(), code))
+        words = info.split(None, 1)  # CommonMark ends the language at any whitespace, a tab too
+        if words and words[0].lower() in _PYTHON:
+            found.append((line, words[1] if len(words) > 1 else "", code))
     return found
+
+
+def _quoted_python_fences(text: str) -> list[int]:
+    """The line of each python fence that opens inside a blockquote, which the fence reader skips."""
+    return [
+        n
+        for n, line in enumerate(text.splitlines(), 1)
+        if (quoted := _QUOTED_FENCE.match(line)) and quoted[1].lower() in _PYTHON
+    ]
 
 
 def _outside_fences(text: str) -> str:
@@ -219,7 +229,10 @@ def test_an_empty_fence_blanks_only_its_own_lines() -> None:
 
 @pytest.mark.parametrize("doc", SAMPLED)
 def test_every_python_fence_is_marked(doc: str) -> None:
-    fences = _python_fences(_read(ROOT, doc))
+    text = _read(ROOT, doc)
+    quoted = [f"{doc}:{line}" for line in _quoted_python_fences(text)]
+    assert quoted == [], "a python fence in a blockquote is neither marked nor run: move it out"
+    fences = _python_fences(text)
     assert fences, f"{doc} has no python fence: drop it from SAMPLED, or the fence reader lost them"
     unmarked = [f"{doc}:{line}" for line, mark, _ in fences if mark != "runnable" and not _NOT_RUNNABLE.match(mark)]
     assert unmarked == [], "mark each python fence `python runnable` or `python not-runnable: <reason>`"
