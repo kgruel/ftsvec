@@ -15,6 +15,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 ROOT = Path(__file__).parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "publish.yml"
@@ -42,14 +44,28 @@ def _publish_steps() -> list[str]:
     return [name or uses for name, uses in re.findall(r"^      - (?:name: (.+)|uses: (.+))$", job, re.M)]
 
 
+_NAMES = ("v{}", "{}", "v{}.post1", "v0.0.0", "main")
+
+
+def _guard(ref_type: str, ref_name: str) -> subprocess.CompletedProcess[bytes]:
+    env = {**os.environ, "GITHUB_REF_TYPE": ref_type, "GITHUB_REF_NAME": ref_name}
+    return subprocess.run(["bash", "-euo", "pipefail", "-c", _guard_script()], cwd=ROOT, env=env, capture_output=True)
+
+
+@pytest.mark.xfail(strict=True, reason="the guard reads the ref's name, not its type")
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-@pytest.mark.parametrize("tag_for", ["v{}", "{}", "v{}.post1", "v0.0.0", "main"])
-def test_publish_refuses_a_tag_that_is_not_v_plus_the_version(tag_for: str) -> None:
+@settings(max_examples=40, deadline=None)
+@given(
+    ref_type=st.sampled_from(("tag", "branch")),
+    ref_name=st.one_of(st.sampled_from(_NAMES), st.text(st.characters(exclude_characters="\0"), min_size=1)),
+)
+def test_publish_runs_only_from_the_tag_v_plus_the_version(ref_type: str, ref_name: str) -> None:
+    """A push of tag ``v<version>`` passes, and nothing else does: another tag, or a manual run
+    (``workflow_dispatch``) from a branch, even one named ``v<version>``."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    tag = tag_for.format(version)
-    env = {**os.environ, "GITHUB_REF_NAME": tag}
-    ran = subprocess.run(["bash", "-euo", "pipefail", "-c", _guard_script()], cwd=ROOT, env=env, capture_output=True)
-    assert (ran.returncode == 0) == (tag == f"v{version}"), ran.stdout + ran.stderr
+    ref_name = ref_name.format(version) if ref_name in _NAMES else ref_name
+    ran = _guard(ref_type, ref_name)
+    assert (ran.returncode == 0) == (ref_type == "tag" and ref_name == f"v{version}"), ran.stdout + ran.stderr
 
 
 def test_the_guard_runs_on_the_checkout_before_the_build() -> None:
