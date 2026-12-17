@@ -434,6 +434,39 @@ def test_an_outside_reader_never_sees_two_reads_under_one_generation(
         vectors_mod._DOC_BATCH = old_batch
 
 
+@pytest.mark.xfail(strict=True, reason="embed_missing skips the bump once its transaction is committed under it")
+def test_embed_missing_bumps_again_after_its_transaction_is_committed_under_it(tmp_path: Path) -> None:
+    old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, 1
+    try:
+        writer = sqlite3.connect(tmp_path / "ix.db", isolation_level=None)
+        reader = sqlite3.connect(tmp_path / "ix.db", autocommit=True)
+        ix = Index.ensure_schema(writer)
+        for i in range(2):
+            put_text(ix, f"d{i}", [f"unique text {i}"])
+        reads: dict[int, set[frozenset[str]]] = {}
+
+        def look() -> None:
+            seen = Index(reader)
+            reads.setdefault(seen.generation, set()).add(frozenset(doc_vectors(seen, store).ids))
+
+        class CommitsTheIndex(StubEmbedder):
+            def embed(self, texts, role):
+                if len(self.batches) == 1:
+                    writer.execute("COMMIT")
+                    look()
+                return super().embed(texts, role)
+
+        store = VectorStore(tmp_path / "v", CommitsTheIndex())
+        writer.execute("BEGIN")
+        ix.embed_missing(store)
+        look()
+        assert {g: len(r) for g, r in reads.items()} == dict.fromkeys(reads, 1), reads
+        reader.close()
+        writer.close()
+    finally:
+        vectors_mod._DOC_BATCH = old_batch
+
+
 def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
     emb = StubEmbedder()
     store = VectorStore(tmp_path / "v", emb)
