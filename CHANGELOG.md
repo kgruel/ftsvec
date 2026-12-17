@@ -113,7 +113,7 @@
   show that doc without vectors. It raises `CompactionContention` if compactions
   keep overtaking it.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-09
 
 First version.
 
