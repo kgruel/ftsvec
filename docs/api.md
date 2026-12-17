@@ -406,11 +406,20 @@ class Embedder(Protocol):
 
 What you supply. It is not `runtime_checkable`: any object with these members works.
 
-- `identity` names everything that changes a document vector: model, document prefix or input type, dimensions.
-  Two embedders with one identity must produce interchangeable document vectors. The query prefix
-  is not part of it.
-- `embed` returns a `(len(texts), dim)` array convertible to float32. `embed_missing` calls it with at most 64 texts, `search` with one.
-- Raise `EmbedderUnavailable` for a transient failure. Any other exception propagates.
+`identity` names everything that changes a document vector: model, document prefix or input type,
+dimensions. Two embedders with one identity must produce interchangeable document vectors. The
+query prefix is not part of it.
+
+#### `Embedder.embed`
+
+```python
+def embed(self, texts: Sequence[str], role: Role) -> np.ndarray
+```
+
+Returns a `(len(texts), dim)` array convertible to float32. `embed_missing` calls it with at most
+64 texts, `search` with one.
+
+Raise `EmbedderUnavailable` for a transient failure. Any other exception propagates.
 
 ### `Role`
 
