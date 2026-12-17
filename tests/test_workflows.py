@@ -195,3 +195,50 @@ def test_ci_installs_the_spock_that_dev_check_names() -> None:
     if not list(ROOT.glob("specs/*.spock")):
         pytest.skip("no specs/*.spock: CI skips the step")
     assert named == {pinned}, "SPOCK_VERSION in the dev scripts and in ci.yml differ"
+
+
+# --- the checks catch what they guard against -------------------------------------------------------
+
+_PLANTED = [
+    ("publish.yml", "  ci:\n    needs: guard\n", "  ci:\n    needs: guard\n    if: always()\n"),
+    ("ci.yml", "  check:\n    runs-on:", "  check:\n    if: false\n    runs-on:"),
+    ("ci.yml", "  check:\n    runs-on:", "  check:\n    continue-on-error: true\n    runs-on:"),
+    ("publish.yml", "        run: uv build\n", "        run: true\n"),
+    ("publish.yml", "        run: uvx twine check --strict dist/*\n", "        run: true\n"),
+    (
+        "publish.yml",
+        "        run: uvx twine check --strict dist/*\n",
+        "        run: uvx twine check --strict dist/*\n        continue-on-error: true\n",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "old", "new"),
+    _PLANTED,
+    ids=["ci-if", "check-if", "check-continue", "build-hollow", "verify-hollow", "verify-continue"],
+)
+def test_a_planted_gate_or_hollow_step_fails_a_check(
+    workflow: str, old: str, new: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each edit lets a run test, build or upload what it should not, or skip a check, so some test
+    of this file must fail on it."""
+    for path in WORKFLOWS.glob("*.yml"):
+        text = path.read_text(encoding="utf-8")
+        if path.name == workflow:
+            assert text.count(old) == 1, f"{old!r} is not in {workflow} once"
+            text = text.replace(old, new)
+        (tmp_path / path.name).write_text(text, encoding="utf-8")
+    monkeypatch.setitem(globals(), "WORKFLOWS", tmp_path)
+    checks = [
+        test_nothing_is_tested_built_or_uploaded_before_the_guard_passes,
+        test_publish_builds_checks_and_uploads_with_skip_existing,
+        test_ci_runs_dev_check_and_nothing_else_that_checks_the_code,
+    ]
+    failed = []
+    for check in checks:
+        try:
+            check()
+        except AssertionError:
+            failed.append(check.__name__)
+    assert failed, f"no check fails when {workflow} has {new!r}"
