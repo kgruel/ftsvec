@@ -381,6 +381,57 @@ def test_embed_missing_moves_generation_at_most_once_per_call(n_docs: int, batch
         vectors_mod._DOC_BATCH = old_batch
 
 
+#: How a writer's connection holds its writes: Python's default (the first write opens a
+#: transaction), and the two ways to have none, where every statement commits on its own.
+_WRITER_MODES = {"default": {}, "autocommit": {"autocommit": True}, "isolation_level=None": {"isolation_level": None}}
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "default",
+        pytest.param("autocommit", marks=pytest.mark.xfail(strict=True, reason="one bump for many commits")),
+        pytest.param("isolation_level=None", marks=pytest.mark.xfail(strict=True, reason="one bump for many commits")),
+    ],
+)
+@S
+@given(n_docs=st.integers(2, 9), batch=st.integers(1, 4))
+def test_an_outside_reader_never_sees_two_reads_under_one_generation(mode: str, n_docs: int, batch: int) -> None:
+    """``generation`` is a cache key: every state another connection can see that shares a
+    generation reads the same ``doc_vectors``. The reader looks before the call, at every embed
+    call (between batches) and after the caller commits, whatever the writer's connection mode."""
+    old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            writer = sqlite3.connect(Path(d) / "ix.db", **_WRITER_MODES[mode])
+            reader = sqlite3.connect(Path(d) / "ix.db", autocommit=True)
+            ix = Index.ensure_schema(writer)
+            for i in range(n_docs):
+                put_text(ix, f"d{i}", [f"unique text {i}"])
+            writer.commit()
+            reads: dict[int, set[frozenset[str]]] = {}
+
+            def look() -> None:
+                seen = Index(reader)
+                reads.setdefault(seen.generation, set()).add(frozenset(doc_vectors(seen, store).ids))
+
+            class Watched(StubEmbedder):
+                def embed(self, texts, role):
+                    look()
+                    return super().embed(texts, role)
+
+            store = VectorStore(Path(d) / "v", Watched())
+            look()
+            ix.embed_missing(store)
+            writer.commit()
+            look()
+            assert {g: len(r) for g, r in reads.items()} == dict.fromkeys(reads, 1), reads
+            reader.close()
+            writer.close()
+    finally:
+        vectors_mod._DOC_BATCH = old_batch
+
+
 def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
     emb = StubEmbedder()
     store = VectorStore(tmp_path / "v", emb)
