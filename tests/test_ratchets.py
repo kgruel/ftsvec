@@ -1,5 +1,3 @@
-"""Every allowlist here may only shrink. Growing one is a reviewed edit with a reason."""
-
 from __future__ import annotations
 
 import ast
@@ -16,7 +14,12 @@ SRC = Path(ftsvec.__file__).parent
 ROOT = SRC.parent.parent
 MODULES = sorted(SRC.glob("*.py"))
 
-NUMPY_ALLOWED = {"rank.py", "store.py", "vectors.py", "search.py"}
+NUMPY_ALLOWED: dict[str, str] = {
+    "rank.py": "top-k, MMR and fusion over score and vector arrays",
+    "store.py": "the float32 vectors file, row normalization, and the row maps a compaction leaves",
+    "vectors.py": "the index's row maps and doc vectors, read as arrays",
+    "search.py": "the query vector and the vector side of a search",
+}
 FORBIDDEN_MODULES = {"http", "urllib.request", "socket", "tomllib", "ssl", "fastembed", "httpx", "requests"}
 AMBIENT_ALLOWED: dict[tuple[str, str], str] = {
     ("index.py", "import secrets"): "the index's holder id: drawn once by ensure_schema and stored in"
@@ -50,7 +53,14 @@ AMBIENT_MODULES = {
     "random",
     "uuid",
 }
-SEARCH_KNOBS = {"index", "q", "n", "scope", "store", "fusion"}
+SEARCH_KNOBS: dict[str, str] = {
+    "index": "the index to search",
+    "q": "the query",
+    "n": "how many docs to return",
+    "scope": "the host's own filter, built from its own tables",
+    "store": "the vector side; without it the search is keyword-only",
+    "fusion": "rrf fuses the vector and keyword lists; narrow orders the keyword matches by meaning",
+}
 
 
 def _runtime_imports(path: Path) -> set[str]:
@@ -83,7 +93,9 @@ def test_import_closure_is_stdlib_and_numpy() -> None:
 
 def test_numpy_only_in_vector_modules() -> None:
     users = {p.name for p in MODULES if any(n.split(".")[0] == "numpy" for n in _runtime_imports(p))}
-    assert users <= NUMPY_ALLOWED, users - NUMPY_ALLOWED
+    assert all(reason.strip() for reason in NUMPY_ALLOWED.values()), "an allowlist entry has no reason"
+    assert users == NUMPY_ALLOWED.keys(), users ^ NUMPY_ALLOWED.keys()
+    assert len(NUMPY_ALLOWED) <= 4
 
 
 def test_importing_loads_nothing_but_stdlib_and_numpy() -> None:
@@ -130,7 +142,8 @@ def _ambient_uses(path: Path) -> set[str]:
 def test_no_ambient_state() -> None:
     uses = {(p.name, use) for p in MODULES for use in _ambient_uses(p)}
     assert all(reason.strip() for reason in AMBIENT_ALLOWED.values()), "an allowlist entry has no reason"
-    assert uses <= AMBIENT_ALLOWED.keys(), uses - AMBIENT_ALLOWED.keys()
+    assert uses == AMBIENT_ALLOWED.keys(), uses ^ AMBIENT_ALLOWED.keys()
+    assert len(AMBIENT_ALLOWED) <= 1
 
 
 def test_ambient_detector_has_teeth(tmp_path: Path) -> None:
@@ -154,8 +167,9 @@ def test_ambient_detector_has_teeth(tmp_path: Path) -> None:
 
 
 def test_search_knobs() -> None:
-    """Ratchet 4: growing search() means a reviewed edit of SEARCH_KNOBS citing search-log evidence."""
-    assert set(inspect.signature(ftsvec.search).parameters) <= SEARCH_KNOBS
+    assert all(reason.strip() for reason in SEARCH_KNOBS.values()), "a knob has no reason"
+    assert set(inspect.signature(ftsvec.search).parameters) == SEARCH_KNOBS.keys()
+    assert len(SEARCH_KNOBS) <= 6
     assert set(inspect.signature(ftsvec.matches).parameters) <= {"index", "q", "scope"}
     assert set(inspect.signature(ftsvec.match_units).parameters) <= {"index", "doc", "phrase"}
 

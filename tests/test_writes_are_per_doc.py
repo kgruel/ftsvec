@@ -6,8 +6,6 @@ from ftsvec import Index, search
 
 from .conftest import put_text
 
-SCAN_ALLOWED: set[str] = set()  # shrink-only; starts empty
-
 
 def _vm_steps(conn: sqlite3.Connection, action) -> int:
     count = 0
@@ -49,7 +47,7 @@ def test_no_write_statement_plans_a_scan() -> None:
             detail = row[3]
             if detail.startswith("SCAN") and any(t in detail for t in ("searchidx_",)):
                 scans.append((sql, detail))
-    assert {d for _s, d in scans} <= SCAN_ALLOWED, scans
+    assert scans == []
 
 
 def test_deleting_one_doc_does_not_grow_with_the_corpus() -> None:
