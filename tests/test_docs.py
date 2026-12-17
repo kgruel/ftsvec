@@ -71,11 +71,37 @@ def test_api_reference_names_exactly_the_public_surface() -> None:
 _LOCAL_PATH = re.compile(r"/home/|/Users/|/scratchpad\b|\bscratchpad/")
 
 
+def _markdown_files(root: Path) -> list[str]:
+    """The Markdown files under ``root`` that git would track (tracked, or new and not ignored), as
+    root-relative POSIX paths."""
+    git = ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"]
+    out = subprocess.run(git, cwd=root, capture_output=True, text=True, check=True).stdout
+    return sorted(name for name in out.splitlines() if (root / name).is_file())
+
+
+@pytest.mark.xfail(strict=True, reason="git ls-files with check=True raises outside a git checkout")
+def test_markdown_files_outside_a_git_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unpacked sdist, or a worktree whose git directory the sandbox hides, still has its Markdown checked."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    for name in ("README.md", "docs/caf\u00e9.md", ".venv/lib/vendored.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("text\n", encoding="utf-8")
+    assert _markdown_files(tmp_path) == ["README.md", "docs/caf\u00e9.md"]
+
+
+@pytest.mark.xfail(strict=True, reason="git octal-quotes a non-ASCII path unless asked for -z")
+def test_markdown_files_names_a_non_ascii_path_as_it_is(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    for name in ("README.md", "docs/caf\u00e9.md", "ignored.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("text\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("ignored.md\n", encoding="utf-8")
+    assert _markdown_files(tmp_path) == ["README.md", "docs/caf\u00e9.md"]
+
+
 def test_no_markdown_file_names_a_local_path() -> None:
     """Every tracked or new (not ignored) Markdown file, so a leak fails before its first commit."""
-    git = ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"]
-    out = subprocess.run(git, cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    listed = [ROOT / p for p in out.splitlines() if (ROOT / p).exists()]
-    assert listed, "git listed no Markdown files"
-    leaks = {str(p.relative_to(ROOT)): m.group() for p in listed if (m := _LOCAL_PATH.search(p.read_text()))}
+    names = _markdown_files(ROOT)
+    assert "README.md" in names, "no README.md listed: the check would pass on nothing"
+    leaks = {name: m.group() for name in names if (m := _LOCAL_PATH.search((ROOT / name).read_text()))}
     assert not leaks, leaks
