@@ -423,7 +423,8 @@ _EXEMPT = ("tests", "scripts")
 
 
 def _python_prose(source: str) -> list[tuple[int, str]]:
-    """Each docstring and ``#`` comment of a Python source, with the line it starts on."""
+    """Each docstring and each run of ``#`` comments on consecutive lines of a Python source, with the
+    line it starts on. A run is one text, a line per comment, each without its ``#``."""
     prose: list[tuple[int, str]] = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and node.body:
@@ -434,9 +435,15 @@ def _python_prose(source: str) -> list[tuple[int, str]]:
                 and isinstance(first.value.value, str)
             ):
                 prose.append((first.lineno, first.value.value))
-    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-    prose += [(token.start[0], token.string) for token in tokens if token.type == tokenize.COMMENT]
-    return prose
+    runs: list[tuple[int, list[str]]] = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT:
+            line = token.start[0]
+            if runs and runs[-1][0] + len(runs[-1][1]) == line:
+                runs[-1][1].append(token.string[1:])
+            else:
+                runs.append((line, [token.string[1:]]))
+    return prose + [(line, "\n".join(comments)) for line, comments in runs]
 
 
 def _standalone_text(root: Path) -> list[tuple[str, str]]:
