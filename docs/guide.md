@@ -47,8 +47,8 @@ assert ix.present and ix.generation == 0 and not conn.in_transaction
 
 - `ensure_schema` is the only schema write. With no transaction open it commits itself as one
   unit. Inside yours it is part of yours.
-- `Index(conn)` only reads and is safe on `mode=ro` and `query_only` connections
- . Open readers with `file:...?mode=ro` URIs. A plain
+- `Index(conn)` only reads and is safe on `mode=ro` and `query_only` connections.
+  Open readers with `file:...?mode=ro` URIs. A plain
   `sqlite3.connect(path)` on a mistyped path creates an empty database, and `Index` on it
   reports `present == False` and every search returns `[]`. A `mode=ro`
   open of a missing file raises.
@@ -74,8 +74,8 @@ def plan(paragraphs: list[str]) -> tuple[list[ftsvec.Unit], list[ftsvec.Chunk]]:
 - **Doc id.** An opaque string that maps back to your row. Ties break on it
   (`DESIGN.md:235-237`). For composite keys, join the parts with a separator that only the
   last part may contain, so `split(sep, n)` round-trips.
-- **Unit.** The keyword scope. A document matches by AND only when one unit holds every term
- . Put the fields a query should AND across into one unit. The
+- **Unit.** The keyword scope. A document matches by AND only when one unit holds every term.
+  Put the fields a query should AND across into one unit. The
   stream-archiver mapping puts title, body, author and keywords in one
   (`examples/stream_archiver_search.py:122-127`). Units that are too small lose AND recall: a
   ten-word transcript cue is too small, and a 30-60 s window of cues works.
@@ -165,8 +165,8 @@ assert degraded
   stream-archiver mapping sends 401 and 403 to its own exception, not to the degrade path
   (`examples/stream_archiver_search.py:84-96`).
 - **Remainder.** Show it to the user. `unvectored` counts in-scope documents reachable only by
-  keyword. `or_fallback` says the keyword side matched any term rather than all
- . siftd uses `engine` and `reason` and drops the other two.
+  keyword. `or_fallback` says the keyword side matched any term rather than all.
+  siftd uses `engine` and `reason` and drops the other two.
 
 ## 6. Filter: scope, matches, match_units
 
@@ -413,8 +413,8 @@ assert [h for h in hits if "keyword" in h.via or (h.cosine or 0.0) >= FLOOR] == 
 ```
 
 **A query with no words is still embedded.** `parse_query` returns `None` and the keyword side
-finds nothing. With a store, the query text is still embedded and ranked by vector
-. The guard is yours.
+finds nothing. With a store, the query text is still embedded and ranked by vector.
+The guard is yours.
 
 ```python runnable
 assert ftsvec.parse_query("?!") is None
@@ -496,8 +496,8 @@ store.forget(scratch.holder)
 ```
 
 **Every store write creates the store.** Reads never create anything.
-`add`, `forget`, `compact` and `embed_missing` create the directory and `space.sqlite`
-. A mistyped root is therefore an empty store, not an error. An index whose
+`add`, `forget`, `compact` and `embed_missing` create the directory and `space.sqlite`.
+A mistyped root is therefore an empty store, not an error. An index whose
 row maps are at epoch 0 re-embeds nothing into it (next pitfall).
 
 ```python runnable

@@ -14,8 +14,8 @@ future port), or both.
 
 **NOW-1. Row maps do not name the store that numbered them.** (both; M; this pass)
 - Where: `searchidx_vrows(doc, space, epoch, rows)`.
-  `embed_missing` skips every doc whose map has the store's current epoch
- . Every store starts at epoch 0.
+  `embed_missing` skips every doc whose map has the store's current epoch.
+  Every store starts at epoch 0.
 - Scenario (a), lost root: index two docs, run `embed_missing`, commit, delete the store's root,
   run `embed_missing` again. It embeds nothing and reports `vectored=2`. `Index.coverage`
   reports `vectored=0`. Every hybrid search returns `Remainder(reason="no-vectors")` until the
@@ -104,8 +104,8 @@ checking this file)
   paired with properties in `tests/test_claims.py`. The anchor claim waits on the owner's
   choice below.
 - `window()` "never over `max`": an overlap sentence carried onto a sentence
-  just under `max` gives a 399-token piece at the defaults (`max=384`), in the lift from siftd
- . Fix the docstring. The lifted code stays verbatim for parity.
+  just under `max` gives a 399-token piece at the defaults (`max=384`), in the lift from siftd.
+  Fix the docstring. The lifted code stays verbatim for parity.
 - `match_units` "contain `phrase` literally" (`search.py:402`, README): matching goes through the
   porter tokenizer, so "the harbour" matches "the harbours". Fix the wording.
 - `Hit.anchor in Hit.anchors` "for every hit" (`types.py:78-79`, DESIGN.md:241, README): a

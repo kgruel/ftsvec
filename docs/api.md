@@ -80,8 +80,8 @@ Guarantee: the tables and meta rows land together or not at all.
 def generation(self) -> int
 ```
 
-A counter read from `searchidx_meta` on every access. `0` when not present
-. It increments:
+A counter read from `searchidx_meta` on every access. `0` when not present.
+It increments:
 
 - once for a `put` that changed units or chunks;
 - once for a `delete` of an existing doc;
@@ -144,8 +144,8 @@ reads it, and `bool(ix.hashes())` says whether the index holds anything to embed
 def embed_missing(self, store: VectorStore, *, max_texts: int | None = None) -> Coverage
 ```
 
-Gives every doc vectors in `store`'s space, embedding only the texts that the store lacks
-. In order:
+Gives every doc vectors in `store`'s space, embedding only the texts that the store lacks.
+In order:
 
 1. Registers `self.holder` with the store and commits that on the store, before any embedding.
    This creates the store if absent.
@@ -189,7 +189,9 @@ Returns `Coverage(docs, vectored, 0, 0)`: docs in the index, and docs whose ever
 to a vector that `store` holds now. Reads only, creates nothing, and is safe
 on `mode=ro`. Use it as a status probe.
 
-Raises `CompactionContention`.
+Raises `CompactionContention`, and the store errors under `VectorStore`: `ValueError` when
+`space.sqlite` names another identity or store format, or the vectors file's header disagrees
+with its meta.
 
 ### `drop`
 
@@ -235,8 +237,7 @@ Reads (`holders`, and the store side of `search`, `Index.coverage` and `doc_vect
 
 Every access except `holders()` reads the store's meta and raises `ValueError` when
 `space.sqlite` names another identity or store format. Every read of
-vectors also raises it when the vectors file's header disagrees with that meta
-.
+vectors also raises it when the vectors file's header disagrees with that meta.
 
 An index's row maps do not record which store numbered them. An emptied root is never refilled,
 and one index used with two roots of one identity reads wrong vectors (ROADMAP.md NOW-1).
@@ -247,8 +248,7 @@ and one index used with two roots of one identity reads wrong vectors (ROADMAP.m
 def add(self, texts: Sequence[str], vectors: np.ndarray) -> int
 ```
 
-Stores vectors for the texts that the store lacks and returns how many rows it appended
-.
+Stores vectors for the texts that the store lacks and returns how many rows it appended.
 
 - Validates the whole input first: shape `(len(texts), dim)` with `dim > 0`, every value finite,
   and every row's float32 length nonzero and finite.
@@ -257,8 +257,7 @@ Stores vectors for the texts that the store lacks and returns how many rows it a
 - Under `BEGIN IMMEDIATE` on `space.sqlite`, truncates any uncommitted tail of the vectors file,
   appends, fsyncs, then commits the row count.
 
-Raises `ValueError` for any invalid input above, and for a `dim` other than the store's
-.
+Raises `ValueError` for any invalid input above, and for a `dim` other than the store's.
 
 #### `VectorStore.compact`
 
@@ -266,8 +265,8 @@ Raises `ValueError` for any invalid input above, and for a `dim` other than the 
 def compact(self, *indexes: Index) -> int
 ```
 
-Drops every row that no given index refers to and returns how many rows went
-. Under the store's write lock:
+Drops every row that no given index refers to and returns how many rows went.
+Under the store's write lock:
 
 1. Refuses with `ValueError` unless every holder registered with the store is among the given
    indexes' holders.
@@ -280,8 +279,7 @@ Drops every row that no given index refers to and returns how many rows went
    files of epochs up to the old one.
 
 Readers in other processes keep working across it (`DESIGN.md:192-208`). Commit your index
-writes first. Do not compact while another writer holds an uncommitted index transaction
-.
+writes first. Do not compact while another writer holds an uncommitted index transaction.
 
 #### `VectorStore.holders`
 
@@ -318,8 +316,7 @@ def search(
 ) -> tuple[list[Hit], Remainder]
 ```
 
-Returns at most `n` docs, one hit per doc, and what the list could not cover
-.
+Returns at most `n` docs, one hit per doc, and what the list could not cover.
 
 - Before any I/O, raises `ValueError` for `n < 1` or a `fusion` other than `"narrow"` or
   `"rrf"`.
@@ -343,8 +340,9 @@ Returns at most `n` docs, one hit per doc, and what the list could not cover
 
 Raises:
 
-- `ValueError` for the arguments above, for a query vector whose shape is not `(1, dim)` or that
-  is not finite, and for the store errors under `VectorStore`.
+- `ValueError` for the arguments above, for a query vector whose shape is not `(1, dim)`, that
+  is not finite, or whose float32 length overflows, and for the store errors under
+  `VectorStore`.
 - `CompactionContention`.
 - Any embedder exception other than `EmbedderUnavailable`.
 - SQLite errors.
@@ -361,8 +359,8 @@ No writes to either database. The parameter set stays `{index, q, n, scope, stor
 def matches(index: Index, q: str, *, scope: Collection[str] | None = None) -> set[str]
 ```
 
-Every doc in `scope` with a unit that holds all of `q`'s terms: strict AND, no fallback
-. `set()` when `q` has no words or the index is not present. The scope's
+Every doc in `scope` with a unit that holds all of `q`'s terms: strict AND, no fallback.
+`set()` when `q` has no words or the index is not present. The scope's
 ids and the match are read in one snapshot.
 
 ### `match_units`
@@ -374,8 +372,7 @@ def match_units(index: Index, doc: str, phrase: str) -> list[str]
 The anchors of `doc`'s units that match `phrase` as one FTS5 phrase, in the order the units were
 put, each once. The phrase is its words in order. Quotes and `*` are
 separators. Matching goes through the index's tokenizer (`porter unicode61
-remove_diacritics 2`), so "the harbour" matches a unit that reads "the harbours". The
-Returns `[]` when `phrase` has no words,
+remove_diacritics 2`), so "the harbour" matches a unit that reads "the harbours". Returns `[]` when `phrase` has no words,
 the index is not present, or `doc` is unknown or has no units.
 
 ### `parse_query`
@@ -384,8 +381,8 @@ the index is not present, or `doc` is unknown or has no units.
 def parse_query(q: str) -> str | None
 ```
 
-The AND form of `q` as an FTS5 MATCH expression, or `None` when `q` has no word
-. The grammar is `word | word* | "phrase" | "phrase"*`, where `word` is `\w+`.
+The AND form of `q` as an FTS5 MATCH expression, or `None` when `q` has no word.
+The grammar is `word | word* | "phrase" | "phrase"*`, where `word` is `\w+`.
 Everything else, an unclosed `"` included, separates terms. Every term is emitted quoted, so
 FTS5 operators are searched for literally. Never raises. FTS5 accepts every
 string it returns (`tests/test_properties.py:50`).
@@ -445,8 +442,7 @@ anchors in order, each once, and its `kind` is `""`. Empty and whitespace-only u
 
 ## Value types
 
-`Unit`, `Chunk`, `Coverage`, `Hit` and `Remainder` are frozen dataclasses with slots
-.
+`Unit`, `Chunk`, `Coverage`, `Hit` and `Remainder` are frozen dataclasses with slots.
 
 ### `Unit`
 
@@ -547,5 +543,5 @@ class CompactionContention(Exception)
 
 Compactions kept overtaking a read. A store read raises it when the vectors
 file moved under it on 3 attempts. A read that began its own transaction
-raises it when compactions dropped vectors that its index snapshot refers to, on 5 attempts
-. Raised from `search`, `doc_vectors` and `Index.coverage`.
+raises it when compactions dropped vectors that its index snapshot refers to, on 5 attempts.
+Raised from `search`, `doc_vectors` and `Index.coverage`.
