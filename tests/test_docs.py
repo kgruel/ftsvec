@@ -598,6 +598,12 @@ def test_the_design_citation_patterns() -> None:
     assert anchors == {"design", "query-grammar", "put-is-per-doc", "query-grammar-1"}
 
 
+def test_a_design_citation_may_wrap_across_comment_lines() -> None:
+    source = 'x = 1  # see DESIGN.md "Fusion\n# weights".\ny = 2\n# DESIGN.md "Names"\n'
+    cited = [c for _, text in _python_prose(source) for c in _design_citations("x.py", text)]
+    assert cited == [("name", "Fusion weights"), ("name", "Names")]
+
+
 def test_every_cited_design_heading_exists() -> None:
     """Markdown anywhere, and the docstrings and comments of every Python file, cite DESIGN.md
     headings by quoted name or by anchor. Each must name a heading DESIGN.md has."""
