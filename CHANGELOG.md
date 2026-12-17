@@ -79,7 +79,10 @@
 - `embed_missing` bumps `generation` once per call that maps docs, at the first
   batch that does, rather than once per 256-doc batch: a remap after a
   compaction moved it 157 times at N=40k, invalidating generation-keyed caches
-  whose results had not changed.
+  whose results had not changed. On a connection with no transaction open
+  (`autocommit=True`, or `isolation_level=None` with no `BEGIN`), each batch
+  commits on its own and still bumps, so another connection never sees two
+  different reads under one generation.
 - The stream-archiver example keeps working after the host deletes `search.db`
   and re-ingests: `embed_pending` forgets the replaced index's holder before it
   compacts (every later run raised `compact needs every index holding this

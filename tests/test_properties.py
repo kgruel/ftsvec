@@ -386,14 +386,7 @@ def test_embed_missing_moves_generation_at_most_once_per_call(n_docs: int, batch
 _WRITER_MODES = {"default": {}, "autocommit": {"autocommit": True}, "isolation_level=None": {"isolation_level": None}}
 
 
-@pytest.mark.parametrize(
-    "mode",
-    [
-        "default",
-        pytest.param("autocommit", marks=pytest.mark.xfail(strict=True, reason="one bump for many commits")),
-        pytest.param("isolation_level=None", marks=pytest.mark.xfail(strict=True, reason="one bump for many commits")),
-    ],
-)
+@pytest.mark.parametrize("mode", list(_WRITER_MODES))
 @S
 @given(n_docs=st.integers(2, 9), batch=st.integers(1, 4))
 def test_an_outside_reader_never_sees_two_reads_under_one_generation(mode: str, n_docs: int, batch: int) -> None:

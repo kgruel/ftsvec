@@ -212,10 +212,11 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
             conn.executemany(
                 "INSERT OR REPLACE INTO searchidx_vrows (doc, space, epoch, rows) VALUES (?, ?, ?, ?)", maps
             )
-            if not bumped:
+            if not bumped or not conn.in_transaction:
                 # At the first batch that maps docs, not at the end: a run an outage stops part
-                # way has still changed what doc_vectors reads. Once per call is enough: the
-                # caller's transaction holds every later batch with this bump.
+                # way has still changed what doc_vectors reads. Once per call is enough inside
+                # the caller's transaction, which holds every later batch with this bump. With
+                # none open each batch has committed on its own, so each needs its own bump.
                 index._bump()
                 bumped = True
     vectored = conn.execute("SELECT COUNT(*) FROM searchidx_vrows WHERE space = ?", (store.space,)).fetchone()[0]

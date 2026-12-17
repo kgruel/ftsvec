@@ -84,7 +84,8 @@ A counter read from `searchidx_meta` on every access. `0` when not present
 - once for a `put` that changed units or chunks;
 - once for a `delete` of an existing doc;
 - once per `embed_missing` call that mapped docs to vectors, including a remap to a new store
-  epoch after `compact`, which changes no read (ROADMAP.md LATER-2).
+  epoch after `compact`, which changes no read (ROADMAP.md LATER-2). On a connection with no
+  transaction open, where each batch commits on its own, once per batch that mapped docs.
 
 Within one index, equal generations mean that no write through it changed a read. A rebuilt
 index starts again at `0`, so a cache kept outside the database keys on `(holder, generation)`.
@@ -153,6 +154,7 @@ Gives every doc vectors in `store`'s space, embedding only the texts that the st
    `store.embedder.embed(texts, "document")` call, each followed by `store.add`.
 4. Writes a row map for each doc whose every chunk now has a vector, deletes the row map of each
    doc that lacks one, and bumps `generation` at the first batch that mapped docs, once per call.
+   With no transaction open on your connection, each batch commits on its own and bumps.
 
 Returns `Coverage(docs, vectored, embedded, reused)`: docs in the index, docs with a row map in
 this space, texts embedded by this call, and distinct texts found already stored. `vectored`
