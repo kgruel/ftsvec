@@ -1,12 +1,3 @@
-"""Ratchet 3 and note 05 section 7: put and delete are O(doc), and snippet() survives.
-
-Two independent checks. Every statement put/delete runs is traced and its query
-plan may not SCAN an index table (the allowlist is empty). And the VM work of
-deleting one doc may not grow with the corpus: a control run on main's design
-(an FTS5 table with an UNINDEXED doc column) shows the same measurement grows
-linearly, so the check has teeth.
-"""
-
 from __future__ import annotations
 
 import sqlite3
@@ -69,8 +60,6 @@ def test_deleting_one_doc_does_not_grow_with_the_corpus() -> None:
 
 
 def test_control_unindexed_doc_column_does_scan() -> None:
-    """main's content_fts shape: the same measurement grows with the corpus."""
-
     def build(docs: int) -> sqlite3.Connection:
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE VIRTUAL TABLE f USING fts5(text, doc UNINDEXED)")
@@ -84,7 +73,6 @@ def test_control_unindexed_doc_column_does_scan() -> None:
 
 
 def test_snippets_still_work_after_deletes() -> None:
-    """External content keeps snippet(); a contentless table would return NULL."""
     ix = _build(20)
     ix.delete("doc-00003")
     put_text(ix, "doc-00004", ["the lanterns glow over the harbour"])

@@ -1,35 +1,3 @@
-"""The siftd side of the parity lane. Runs under a Python with siftd installed.
-
-Usage: ``python -I siftd_side.py <job.json> <out.json>``.
-
-The job names siftd's database, an embeddings index (a copy), and the queries.
-Each query is a keyword string plus the id of a stored chunk whose vector is the
-query vector: there is no embedder here, so siftd's search is called below it, with
-a backend whose ``embed_query`` returns that stored vector. Nothing is written
-anywhere but ``out.json``.
-
-For every query and fusion it records siftd's engine result (``hybrid_search``)
-and the inputs that result was computed from, so the library side can replay
-siftd's lists through its own fusion code and say exactly where a difference
-comes from:
-
-- narrow: the keyword recall (ordered conversation ids and mode) and the vector
-  pool (``search_similar`` over the narrowed set, in siftd's order);
-- rrf: the 300-deep vector list and the keyword list.
-
-Where the library departs from siftd by design (its recall is taken within the
-scope and is ``max(40, n)`` wide; it continues past siftd's list until it holds
-``n`` docs), this side also computes, from siftd's own tables and functions, what
-the library's rule should give, so the judge never takes the library's word for it:
-
-- narrow: the recall under the library's rule (``within``, plus the conversations
-  tied at its cut), siftd's own narrow engine over that set (``first``, from the
-  pool ``first_pool``), and ``search_similar`` over it deepened fourfold until it
-  covers ``n`` conversations (``deep``);
-- rrf: both lists at depths 300, 1,200 and 4,800 (``deep``), cut short once both
-  lists run out.
-"""
-
 from __future__ import annotations
 
 import json
@@ -55,8 +23,6 @@ from siftd.storage.sqlite import open_database
 
 
 class StoredVector:
-    """An embedding backend whose query vector is a stored chunk's vector."""
-
     def __init__(self, name: str, model: str, dimension: int, vector: list[float]) -> None:
         self.name, self.model, self.dimension = name, model, dimension
         self.vector = vector
@@ -99,7 +65,7 @@ def main(job_path: str, out_path: str) -> None:
         for fusion in job["fusions"]:
             os.environ["SIFTD_HYBRID_STRATEGY"] = fusion
             timings = []
-            for _ in range(3):  # best of three, as the library side is timed
+            for _ in range(3):
                 t0 = time.perf_counter()
                 results = hybrid_search(
                     q["q"],
@@ -126,12 +92,7 @@ def main(job_path: str, out_path: str) -> None:
 
 
 def _inputs(q: dict, fusion: str, vec: list[float], db: Path, embed_db: Path) -> dict:
-    """The lists siftd's engine fused for this query, recomputed by the same functions.
-
-    The narrowing mirrors ``api/search.py::_narrow_then_rank`` and the scoping
-    ``hybrid_search``; the library side replays these lists through its own fusion
-    and must reproduce siftd's result, which also checks this reconstruction.
-    """
+    """Mirrors siftd's ``api/search.py::_narrow_then_rank`` narrowing and ``hybrid_search`` scoping."""
     scope = resolve_candidates(db, workspace=q.get("workspace"), exclude_active=False, include_derivative=True)
     conn = open_database(db, read_only=True)
     econn = open_embeddings_db(embed_db, read_only=True)
@@ -220,10 +181,6 @@ def _keyword(conn, q: dict, depth: int, scope: set[str] | None) -> list:
 
 
 def _recall_within(conn, fts_query: str | None, scope: set[str] | None, want: int) -> tuple[list[str], list[str]]:
-    """The library's recall rule on siftd's own FTS table: conversations in scope ordered by
-    their best row's rank, the first ``want`` of them, and every conversation whose best rank
-    equals the last one's (either side may take any of those at the cut). siftd chose the
-    query form (AND, or its OR fallback); the library's rule for that is the same."""
     if fts_query is None:
         return [], []
     best: dict[str, float] = {}

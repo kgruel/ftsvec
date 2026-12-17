@@ -18,11 +18,8 @@ from ftsvec.types import EmbedderUnavailable, Fusion, Hit, Remainder, Via
 from ftsvec.vectors import resolved, scope_ords, vector_top
 
 _SNIPPET_TOKENS = 64
-#: Sentinel candidates for snippet(): C0 controls, then the private use areas. The
-#: first three that occur in none of the snippeted texts are used, so a literal
-#: ">>>" in a transcript can never be mistaken for a mark. Texts holding every
-#: candidate get snippets without marks (a one-character mark never equals "").
 _SENTINELS = (range(1, 9), range(14, 32), range(0xE000, 0xF900), range(0xF0000, 0xFFFFE))
+_NO_MARKS = ("", "", "...")
 
 
 @dataclass(frozen=True)
@@ -127,31 +124,36 @@ def _snippets(conn, match: str | None, units: list[int]) -> dict[int, tuple[str,
         "SELECT text FROM searchidx_units WHERE id IN (SELECT value FROM json_each(?))", (ids,)
     ):
         used.update(text)
-    free = list(islice((c for c in map(chr, chain.from_iterable(_SENTINELS)) if c not in used), 3))
-    opener, closer, elided = free if len(free) == 3 else ("", "", "...")  # every sentinel in use: no marks
+    marks = _free_marks(used)
     rows = conn.execute(
         "SELECT rowid, snippet(searchidx_fts, 0, ?, ?, ?, ?) FROM searchidx_fts"
         " WHERE searchidx_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))",
-        (opener, closer, elided, _SNIPPET_TOKENS, match, ids),
+        (*(marks or _NO_MARKS), _SNIPPET_TOKENS, match, ids),
     ).fetchall()
-    out = {}
-    for unit, raw in rows:
-        text: list[str] = []
-        marks: list[tuple[int, int]] = []
-        pos, start = 0, 0
-        for ch in raw:
-            if ch == opener:
-                start = pos
-            elif ch == closer:
-                marks.append((start, pos))
-            elif ch == elided:
-                text.append("...")
-                pos += 3
-            else:
-                text.append(ch)
-                pos += 1
-        out[unit] = ("".join(text), tuple(marks))
-    return out
+    return {unit: (raw, ()) if marks is None else _unmark(raw, *marks) for unit, raw in rows}
+
+
+def _free_marks(used: Collection[str]) -> tuple[str, str, str] | None:
+    free = list(islice((c for c in map(chr, chain.from_iterable(_SENTINELS)) if c not in used), 3))
+    return (free[0], free[1], free[2]) if len(free) == 3 else None
+
+
+def _unmark(raw: str, opener: str, closer: str, elided: str) -> tuple[str, tuple[tuple[int, int], ...]]:
+    text: list[str] = []
+    marks: list[tuple[int, int]] = []
+    pos, start = 0, 0
+    for ch in raw:
+        if ch == opener:
+            start = pos
+        elif ch == closer:
+            marks.append((start, pos))
+        elif ch == elided:
+            text.append("...")
+            pos += 3
+        else:
+            text.append(ch)
+            pos += 1
+    return "".join(text), tuple(marks)
 
 
 def _covered_unit(conn, match: str | None, doc: int, anchors: tuple[str, ...]) -> tuple[int | None, str | None]:
@@ -216,11 +218,11 @@ def _query_vector(store: VectorStore, q: str, dim: int) -> np.ndarray:
     vec = np.asarray(store.embedder.embed([q], "query"), dtype=np.float32)
     if vec.shape != (1, dim):
         raise ValueError(f"embedder returned {vec.shape} for one query; the store is {dim}-dimensional")
-    with np.errstate(over="ignore"):  # an overflowing length raises below
+    with np.errstate(over="ignore"):
         norm = np.linalg.norm(vec[0])
     if not (np.isfinite(vec).all() and np.isfinite(norm)):
         raise ValueError("embedder returned a query vector that is not finite or whose length overflows float32")
-    return vec[0] / norm if norm > 0 else np.zeros(dim, dtype=np.float32)  # zero scores everywhere
+    return vec[0] / norm if norm > 0 else np.zeros(dim, dtype=np.float32)
 
 
 def search(
@@ -262,9 +264,9 @@ def _search(index, q, n, scope, store, vectors, fusion) -> tuple[list[Hit], Rema
     snap, lay = vectors if vectors is not None else (None, None)
     vec = None
     if store is not None:
-        if snap is None or lay is None or len(lay.doc) == 0:
+        if snap is None or lay is None or len(lay.doc_ord) == 0:
             reason = "no-vectors"
-        elif in_scope == 0:  # the same empty list, without paying to embed a query nothing is ranked by
+        elif in_scope == 0:
             return [], Remainder("hybrid", None, 0, fusion == "narrow" and _keyword_docs(conn, q, among, n)[2])
         else:
             try:
@@ -279,7 +281,7 @@ def _search(index, q, n, scope, store, vectors, fusion) -> tuple[list[Hit], Rema
         ]
         return _hits(conn, picks, match), Remainder("keyword", reason, in_scope, or_fallback)
 
-    vectored = np.unique(lay.doc)
+    vectored = np.unique(lay.doc_ord)
     unvectored = in_scope - (len(vectored) if among is None else int(np.isin(vectored, among).sum()))
     if fusion == "narrow":
         picks, match, or_fallback = _narrow(conn, q, n, among, snap, lay, vec, vectored)
@@ -308,17 +310,16 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
     depth = 3 * n
     order: list[int] = []
     while True:
-        # A deeper pool starts with the shallower one: the top-k is canonical.
         positions, scores = vector_top(snap, lay, vec, depth, narrowed)
-        vectors = np.asarray(snap.matrix[lay.row[positions]], dtype=np.float32)
-        chosen, order = mmr(scores, vectors, lay.doc[positions], n, replay=order)
+        vectors = np.asarray(snap.matrix[lay.matrix_row[positions]], dtype=np.float32)
+        chosen, order = mmr(scores, vectors, lay.doc_ord[positions], n, replay=order)
         if len(chosen) >= n or len(positions) < depth:
             break
         depth *= 4
     picks = []
     ceiling = float("inf")
     for i, score in chosen:
-        doc = int(lay.doc[positions[i]])
+        doc = int(lay.doc_ord[positions[i]])
         kw = by_doc.get(doc)
         ceiling = min(ceiling, score)
         picks.append(
@@ -326,7 +327,7 @@ def _narrow(conn, q, n, among, snap, lay, vec, vectored):
                 doc,
                 ceiling,
                 _via(True, kw is not None),
-                chunk=int(lay.ord[positions[i]]),
+                chunk=int(lay.chunk_ord[positions[i]]),
                 unit=kw.unit if kw else None,
                 anchor=kw.anchor if kw else None,
                 cosine=float(scores[i]),
@@ -351,7 +352,7 @@ def _rrf(conn, q, n, among, snap, lay, vec, vectored):
     depth = max(POOL, 3 * n)
     while True:
         positions, scores = vector_top(snap, lay, vec, depth, among)
-        vector = [(int(lay.doc[p]), int(lay.ord[p])) for p in positions]
+        vector = [(int(lay.doc_ord[p]), int(lay.chunk_ord[p])) for p in positions]
         keyword = [(r[1], r[0], r[2]) for r in _unit_hits(conn, match, among, depth)] if match else []
         kw_docs = sorted({doc for doc, _u, _a in keyword if doc in have})
         covers: dict[tuple[int, str], list[int]] = {}
@@ -384,7 +385,7 @@ def matches(index: Index, q: str, *, scope: Collection[str] | None = None) -> se
     every = grammar.parse_query(q)
     if every is None or not index.present:
         return set()
-    with reading(index.conn):  # the scope's ords and the match must see one commit
+    with reading(index.conn):
         among = scope_ords(index.conn, scope)
         clause, params = _in("u.doc", among)
         return {

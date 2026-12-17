@@ -28,21 +28,25 @@ if TYPE_CHECKING:
 
 _DOC_BATCH = 256
 _EMBED_BATCH = 64
-#: Below this share of the store's rows, score only the selected rows (gather);
-#: above it, score every row and pick.
 _GATHER_SHARE = 0.15
-#: How many times a read starts again when compactions keep dropping vectors its
-#: index snapshot refers to before it can read the store.
-_ATTEMPTS = 5
+_READ_ATTEMPTS = 5
 
 
 @dataclass(frozen=True)
 class Layout:
     """An index's vectored chunks in one space, in canonical ``(doc, chunk ord)`` order."""
 
-    doc: np.ndarray  # doc ord of each chunk
-    ord: np.ndarray  # chunk ord within its doc
-    row: np.ndarray  # row in the snapshot's matrix
+    doc_ord: np.ndarray
+    chunk_ord: np.ndarray
+    matrix_row: np.ndarray
+
+
+class _RowMaps(NamedTuple):
+    doc_ord: np.ndarray
+    chunk_ord: np.ndarray
+    stored_row: np.ndarray
+    epoch: np.ndarray
+    docs: int
 
 
 class DocVectors(NamedTuple):
@@ -78,7 +82,7 @@ def resolved(index: Index, store: VectorStore) -> Iterator[tuple[Snapshot, Layou
     caller's transaction cannot start again; there, as for an index whose holder was forgotten
     before a compaction, a doc whose vectors are gone counts as unvectored.
     """
-    for _attempt in range(_ATTEMPTS):
+    for _attempt in range(_READ_ATTEMPTS):
         before = store._epoch()
         with reading(index.conn) as began:
             epoch, got, lost = _layout(index, store)
@@ -99,39 +103,46 @@ def _layout(index: Index, store: VectorStore) -> tuple[int, tuple[Snapshot, Layo
     looked up by its text key in the same snapshot. ``lost`` counts the docs some of whose
     vectors the store no longer has; they are left out (complete docs only).
     """
-    rows = index.conn.execute(
+    maps = _read_row_maps(index.conn, store.space)
+    with store._pinned() as at:
+        if at is None or at.snap is None:
+            return (0 if at is None else at.epoch), None, maps.docs
+        snap, row = at.snap, _place(index, at, at.snap, maps)
+    lost = np.unique(maps.doc_ord[(row < 0) | (row >= snap.matrix.shape[0])])
+    keep = ~np.isin(maps.doc_ord, lost)
+    return snap.epoch, (snap, Layout(maps.doc_ord[keep], maps.chunk_ord[keep], row[keep])), len(lost)
+
+
+def _read_row_maps(conn, space: str) -> _RowMaps:
+    rows = conn.execute(
         "SELECT v.doc, v.epoch, v.rows FROM searchidx_docs d"
         " JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ? ORDER BY d.doc",
-        (store.space,),
+        (space,),
     ).fetchall()
     lengths = np.fromiter((len(r[2]) // 4 for r in rows), dtype=np.int64, count=len(rows))
     starts = np.cumsum(lengths) - lengths
-    doc = np.repeat(np.fromiter((r[0] for r in rows), dtype=np.int64, count=len(rows)), lengths)
-    ords = np.arange(int(lengths.sum()), dtype=np.int64) - np.repeat(starts, lengths)
-    row = np.frombuffer(b"".join(r[2] for r in rows), dtype="<i4").astype(np.int64)
-    epochs = np.repeat(np.fromiter((r[1] for r in rows), dtype=np.int64, count=len(rows)), lengths)
-    # The row maps are read before the store is pinned. A store writer's commit waits for the
-    # store's open read transactions, so this one stays short: it reads the index only for rows
-    # the maps cannot place.
-    with store._pinned() as at:
-        if at is None or at.snap is None:
-            return (0 if at is None else at.epoch), None, len(rows)
-        snap = at.snap
-        for epoch in np.unique(epochs[epochs != snap.epoch]):
-            on = epochs == epoch
-            moved = at.forward(int(epoch)) if epoch < snap.epoch else None
-            if moved is None:
-                row[on] = -1
-            else:
-                row[on] = np.where(row[on] < len(moved), moved[np.minimum(row[on], len(moved) - 1)], -1)
-        stray = np.flatnonzero((row < 0) | (row >= snap.matrix.shape[0]))
-        if len(stray):
-            row[stray] = _rows_by_key(index, at, doc[stray], ords[stray])
-    # A doc some of whose vectors are gone (its holder was forgotten before a compaction, or it
-    # changed after the snapshot was pinned) is unvectored: complete docs only.
-    lost = np.unique(doc[(row < 0) | (row >= snap.matrix.shape[0])])
-    keep = ~np.isin(doc, lost)
-    return snap.epoch, (snap, Layout(doc=doc[keep], ord=ords[keep], row=row[keep])), len(lost)
+    return _RowMaps(
+        doc_ord=np.repeat(np.fromiter((r[0] for r in rows), dtype=np.int64, count=len(rows)), lengths),
+        chunk_ord=np.arange(int(lengths.sum()), dtype=np.int64) - np.repeat(starts, lengths),
+        stored_row=np.frombuffer(b"".join(r[2] for r in rows), dtype="<i4").astype(np.int64),
+        epoch=np.repeat(np.fromiter((r[1] for r in rows), dtype=np.int64, count=len(rows)), lengths),
+        docs=len(rows),
+    )
+
+
+def _place(index: Index, at: Pinned, snap: Snapshot, maps: _RowMaps) -> np.ndarray:
+    row, epochs = maps.stored_row.copy(), maps.epoch
+    for epoch in np.unique(epochs[epochs != snap.epoch]):
+        on = epochs == epoch
+        moved = at.forward(int(epoch)) if epoch < snap.epoch else None
+        if moved is None:
+            row[on] = -1
+        else:
+            row[on] = np.where(row[on] < len(moved), moved[np.minimum(row[on], len(moved) - 1)], -1)
+    stray = np.flatnonzero((row < 0) | (row >= snap.matrix.shape[0]))
+    if len(stray):
+        row[stray] = _rows_by_key(index, at, maps.doc_ord[stray], maps.chunk_ord[stray])
+    return row
 
 
 def _rows_by_key(index: Index, at: Pinned, doc: np.ndarray, ords: np.ndarray) -> np.ndarray:
@@ -153,11 +164,11 @@ def _rows_by_key(index: Index, at: Pinned, doc: np.ndarray, ords: np.ndarray) ->
 
 def vector_top(snap: Snapshot, lay: Layout, query: np.ndarray, k: int, among: np.ndarray | None):
     """Layout positions of the ``k`` best chunks (cosine, then canonical order), and their scores."""
-    picked = np.arange(len(lay.doc)) if among is None else np.flatnonzero(np.isin(lay.doc, among))
+    picked = np.arange(len(lay.doc_ord)) if among is None else np.flatnonzero(np.isin(lay.doc_ord, among))
     if len(picked) <= _GATHER_SHARE * snap.matrix.shape[0]:
-        scores = snap.matrix[lay.row[picked]] @ query
+        scores = snap.matrix[lay.matrix_row[picked]] @ query
     else:
-        scores = (snap.matrix @ query)[lay.row[picked]]
+        scores = (snap.matrix @ query)[lay.matrix_row[picked]]
     top = _top_k(scores, k)
     return picked[top], scores[top]
 
@@ -179,7 +190,8 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
         )
     ]
     budget = max_texts
-    embedded, reused, bumped = 0, set(), False
+    embedded, reused = 0, set()
+    bump_in_open_transaction = False
     for i in range(0, len(todo), _DOC_BATCH):
         batch = todo[i : i + _DOC_BATCH]
         chunks = conn.execute(
@@ -212,13 +224,9 @@ def embed_missing(index: Index, store: VectorStore, *, max_texts: int | None = N
             conn.executemany(
                 "INSERT OR REPLACE INTO searchidx_vrows (doc, space, epoch, rows) VALUES (?, ?, ?, ?)", maps
             )
-            if not bumped or not conn.in_transaction:
-                # At the first batch that maps docs, not at the end: a run an outage stops part
-                # way has still changed what doc_vectors reads. Once per call is enough inside
-                # the caller's transaction, which holds every later batch with this bump. With
-                # none open each batch has committed on its own, so each needs its own bump.
+            if not bump_in_open_transaction:
                 index._bump()
-                bumped = True
+            bump_in_open_transaction = conn.in_transaction
     vectored = conn.execute("SELECT COUNT(*) FROM searchidx_vrows WHERE space = ?", (store.space,)).fetchone()[0]
     docs = conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
     return Coverage(docs=docs, vectored=vectored, embedded=embedded, reused=len(reused))
@@ -229,7 +237,7 @@ def coverage(index: Index, store: VectorStore) -> Coverage:
         return Coverage(docs=0, vectored=0, embedded=0, reused=0)
     with resolved(index, store) as got:
         docs = index.conn.execute("SELECT COUNT(*) FROM searchidx_docs").fetchone()[0]
-        vectored = 0 if got is None else len(np.unique(got[1].doc))
+        vectored = 0 if got is None else len(np.unique(got[1].doc_ord))
     return Coverage(docs=docs, vectored=vectored, embedded=0, reused=0)
 
 
@@ -254,8 +262,8 @@ def _doc_vectors(
     index: Index, snap: Snapshot, lay: Layout, docs: Collection[str] | None, kinds: Collection[str] | None
 ) -> DocVectors:
     among = scope_ords(index.conn, docs)
-    picked = np.arange(len(lay.doc)) if among is None else np.flatnonzero(np.isin(lay.doc, among))
-    doc, row = lay.doc[picked], lay.row[picked]
+    picked = np.arange(len(lay.doc_ord)) if among is None else np.flatnonzero(np.isin(lay.doc_ord, among))
+    doc, row = lay.doc_ord[picked], lay.matrix_row[picked]
     if kinds is None:
         typed = np.ones(len(picked), dtype=bool)
     else:
@@ -266,9 +274,9 @@ def _doc_vectors(
                 (json.dumps(sorted(kinds)),),
             )
         ]
-        typed = np.isin((doc << 32) | lay.ord[picked], np.array(keys, dtype=np.int64))
+        typed = np.isin((doc << 32) | lay.chunk_ord[picked], np.array(keys, dtype=np.int64))
     owners, starts, counts = np.unique(doc, return_index=True, return_counts=True)
-    order = np.argsort(starts, kind="stable")  # keep canonical (doc-name) order
+    order = np.argsort(starts, kind="stable")
     owners, starts, counts = owners[order], starts[order], counts[order]
     names = dict(
         index.conn.execute(

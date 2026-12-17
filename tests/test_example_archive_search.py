@@ -1,10 +1,3 @@
-"""The archive consumer sketch (examples/archive_search.py), run end to end.
-
-The catalog here is a minimal stand-in for a real archive's: a ``catalog_keys`` table,
-a WAL-mode writer, ``mode=ro`` readers with ``sqlite3.Row`` rows, and an injected
-HTTP transport that records every call so the no-retry rule can be checked.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -33,8 +26,6 @@ _spec.loader.exec_module(sa)
 
 
 class Transport:
-    """A fake embedding endpoint: bag-of-words vectors, or a forced status."""
-
     def __init__(self) -> None:
         self.status = 200
         self.calls = 0
@@ -115,7 +106,6 @@ def test_search_every_field_and_scope_by_platform(setup) -> None:
 
 
 def test_terms_match_across_fields_as_in_items_fts(setup) -> None:
-    """items_fts is one row per item, so "pg harbour" (author and title) is an AND match there."""
     path, _transport, vectors = setup
     conn = _reader(path)
     assert ftsvec.matches(ftsvec.Index(conn), "pg harbour") == {"hackernews:story:1"}
@@ -134,8 +124,6 @@ def test_scope_by_item_type(setup) -> None:
 
 
 def test_embed_pending_commits_before_it_compacts(setup) -> None:
-    """The host's transaction fails after embed_pending: the edit it embedded must stay, or the
-    old text comes back with its vector compacted away (and is paid for again)."""
     path, transport, vectors = setup
     writer = sqlite3.connect(path)
     edited = sa.Item("reddit", "post", "9", "Beacon rebuilt", "Entirely new words.", "keeper", "")
@@ -145,7 +133,7 @@ def test_embed_pending_commits_before_it_compacts(setup) -> None:
     writer.rollback()
     assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
     calls = transport.calls
-    again = sa.embed_pending(writer, vectors)  # remaps to the compacted epoch, embeds nothing
+    again = sa.embed_pending(writer, vectors)
     assert isinstance(again, ftsvec.Coverage) and (again.vectored, again.embedded, transport.calls) == (4, 0, calls)
 
 
@@ -154,7 +142,7 @@ def test_outage_degrades_without_retrying(setup) -> None:
     transport.status = 429
     before = transport.calls
     reply = sa.search_archive(_reader(path), vectors, "beacon")
-    assert transport.calls == before + 1  # one attempt, no retry loop
+    assert transport.calls == before + 1
     assert reply["note"] == "keyword results only (embedder-unavailable)"
     assert {r["matched_by"][0] for r in reply["results"]} == {"keyword"}
 
@@ -187,19 +175,16 @@ def test_rebuilding_one_platform_leaves_the_other(setup, tmp_path: Path) -> None
     with writer:
         cov = sa.embed_pending(writer, vectors)
     assert isinstance(cov, ftsvec.Coverage) and (cov.docs, cov.vectored, cov.embedded) == (3, 3, 1)
-    # The purged items' vectors are gone from the store after compaction.
     snap = vectors._snapshot()
     assert snap is not None and snap.matrix.shape[0] == 3
 
 
 def _delete_catalog(path: Path) -> None:
-    """the host's rebuild rule for a derived database: delete it (and its WAL files)."""
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
 def test_deleting_the_catalog_and_reingesting_keeps_embedding(setup, tmp_path: Path) -> None:
-    """The host deletes search.db and re-ingests: every later embed_pending must still compact."""
     path, transport, vectors = setup
     _delete_catalog(path)
     _catalog(tmp_path, ITEMS)
@@ -211,11 +196,10 @@ def test_deleting_the_catalog_and_reingesting_keeps_embedding(setup, tmp_path: P
         assert isinstance(cov, ftsvec.Coverage) and (cov.docs, cov.vectored, cov.embedded) == (4, 4, 0)
         assert vectors.holders() == {ftsvec.Index(writer).holder}
         writer.close()
-    assert transport.calls == calls  # the vectors outlived the catalog: nothing paid twice
+    assert transport.calls == calls
 
 
 def test_an_incremental_pass_over_unchanged_items_changes_nothing(setup) -> None:
-    """Dirty keys whose items did not change keep their vectors and leave generation alone."""
     path, _transport, vectors = setup
     writer = sqlite3.connect(path)
     before = ftsvec.Index(writer).generation
@@ -239,17 +223,6 @@ def _st_items(platform: str) -> st.SearchStrategy[dict[tuple[str, str], sa.Item]
 
 
 class HostLifecycle(RuleBasedStateMachine):
-    """the host's lifecycle around the example: per-platform rebuilds, incremental passes,
-    prunes, deleting search.db and re-ingesting, and embed_pending at the end of each ingest.
-
-    After every embed_pending: it returned Coverage (never raised), every item with prose is
-    vectored, the live index is the store's only holder, and compaction left exactly the
-    index's texts in the store. After every rebuild or incremental pass: an item the index held
-    and the pass left unchanged keeps its row map, and ``generation`` moves at most once per
-    item that changed, came or went (not at all when none did). Throughout: the index holds
-    exactly the catalog's items.
-    """
-
     def __init__(self) -> None:
         super().__init__()
         self.tmp = Path(tempfile.mkdtemp())
@@ -269,7 +242,6 @@ class HostLifecycle(RuleBasedStateMachine):
         return conn
 
     def _index_state(self) -> tuple[int, dict[str, tuple[int, bytes] | None]]:
-        """``generation``, and each indexed doc's row map in the store's space (None when it has none)."""
         ix = ftsvec.Index(self.conn)
         if not ix.present:
             return 0, {}
@@ -280,7 +252,6 @@ class HostLifecycle(RuleBasedStateMachine):
         return ix.generation, maps
 
     def _ingest(self, platform: str, items: dict, *, dirty: set | None = None) -> None:
-        """One index_platform transaction: the example's index writes, then the host's catalog."""
         before, maps = self._index_state()
         old = {k: v for k, v in self.catalog[platform].items() if sa.item_key(platform, *k) in maps}
         unchanged = {k for k in old if items.get(k) == old[k]}
@@ -295,7 +266,7 @@ class HostLifecycle(RuleBasedStateMachine):
             self.conn.executemany("INSERT INTO catalog_keys VALUES (?, ?, ?)", [(platform, *k) for k in items])
         self.catalog[platform] = items
         after, maps_after = self._index_state()
-        for key in maps.keys() - mine:  # the other platform's items, and this one's left as they were
+        for key in maps.keys() - mine:
             assert maps_after[key] == maps[key], key
         assert 0 <= after - before <= moved, (before, after, moved)
 
@@ -306,7 +277,6 @@ class HostLifecycle(RuleBasedStateMachine):
 
     @rule(data=st.data(), platform=st.sampled_from(PLATFORMS), kept=st.sets(_st_key))
     def rebuild_platform(self, data: st.DataObject, platform: str, kept: set) -> None:
-        """A rebuild re-reads the whole platform: some items as they were, some new or changed."""
         same = {k: v for k, v in self.catalog[platform].items() if k in kept}
         self._ingest(platform, data.draw(_st_items(platform)) | same)
 
@@ -360,7 +330,6 @@ TestHostLifecycle = HostLifecycle.TestCase
 TestHostLifecycle.settings = settings(max_examples=30, stateful_step_count=12, deadline=None)
 
 
-#: typed-reference prefix: the platform is the prefix of every item key.
 PREFIX = r"[a-z][a-z0-9-]*"
 _st_platform = st.from_regex(rf"\A{PREFIX}\Z")
 _st_item_type = st.text(min_size=1).filter(lambda t: ":" not in t)
@@ -369,8 +338,6 @@ _st_item_id = st.one_of(st.text(min_size=1), st.sampled_from(("chat:42", "a/b", 
 
 @given(platform=_st_platform, item_type=_st_item_type, item_id=_st_item_id)
 def test_item_key_is_a_typed_reference_that_round_trips(platform: str, item_type: str, item_id: str) -> None:
-    """``platform:item_type:item_id``: the platform is the prefix (split at the first ``:``), and
-    the value is opaque past it, so a Telegram ``chat:msg`` id needs no escaping."""
     key = sa.item_key(platform, item_type, item_id)
     assert key.partition(":")[0] == platform
     assert key == f"{platform}:{item_type}:{item_id}"
@@ -394,7 +361,6 @@ def test_identity_ignores_the_endpoint_host() -> None:
 
 
 def test_the_example_runs_as_a_script() -> None:
-    """``python examples/archive_search.py`` runs its demo end to end."""
     import subprocess
 
     out = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, check=True).stdout

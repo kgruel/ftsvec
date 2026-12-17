@@ -118,8 +118,6 @@ class VectorStore:
         self.dir = Path(root) / self.space
         self._db = self.dir / "space.sqlite"
 
-    # -- reading ---------------------------------------------------------------
-
     def _read(self) -> sqlite3.Connection | None:
         if not self._db.exists():
             return None
@@ -165,7 +163,7 @@ class VectorStore:
                         raise ValueError(f"{self._path(epoch)}: header does not match the store's meta")
                 matrix = np.memmap(self._path(epoch), dtype="<f4", mode="r", offset=HEADER, shape=(rows, dim))
             except FileNotFoundError:
-                conn.execute("ROLLBACK")  # a compaction replaced the file after the meta was read
+                conn.execute("ROLLBACK")
                 continue
             return Pinned(conn, epoch, Snapshot(epoch=epoch, dim=dim, matrix=matrix))
         raise CompactionContention(f"{self.dir}: vectors file keeps moving; is a compaction looping?")
@@ -208,8 +206,6 @@ class VectorStore:
             return {row[0] for row in conn.execute("SELECT id FROM holders")}
         finally:
             conn.close()
-
-    # -- writing ---------------------------------------------------------------
 
     def _write(self) -> sqlite3.Connection:
         """A write connection with the store's schema, inside ``BEGIN IMMEDIATE``."""
@@ -266,7 +262,7 @@ class VectorStore:
             raise ValueError(f"vectors must be ({len(texts)}, dim), got {matrix.shape}")
         if not np.isfinite(matrix).all():
             raise ValueError("vectors must be finite")
-        with np.errstate(over="ignore"):  # an overflowing length is refused below
+        with np.errstate(over="ignore"):
             norms = np.linalg.norm(matrix, axis=1)
         if (norms == 0).any() or not np.isfinite(norms).all():
             raise ValueError("vectors must have a nonzero length that float32 can hold")
@@ -346,11 +342,7 @@ class VectorStore:
             keep: set[bytes] = set().union(*(ix.hashes() for ix in indexes))
             meta = self._meta(conn)
             dim, rows, epoch = int(meta["dim"]), int(meta["rows"]), int(meta["epoch"])
-            # A move map is kept while some index given here holds rows of its epoch or older;
-            # embed_missing remaps an index to the current epoch, so the maps stay few. A read
-            # whose older snapshot needed a deleted map finds those rows by text key instead.
-            oldest = min((e for ix in indexes if (e := _oldest_epoch(ix, self.space)) is not None), default=epoch)
-            conn.execute("DELETE FROM fwd WHERE epoch < ?", (min(oldest, epoch),))
+            self._prune_move_maps(conn, indexes, epoch)
             entries = conn.execute("SELECT sha, row FROM vec ORDER BY row").fetchall()
             kept = [(sha, row) for sha, row in entries if sha in keep]
             if len(kept) == rows:
@@ -378,15 +370,20 @@ class VectorStore:
             )
             conn.execute("COMMIT")
             del old
-            # The write lock went with COMMIT, so another process may already have compacted
-            # again and committed a newer file: only the files this compaction superseded go.
-            for stale in self.dir.glob("vectors.*.f32"):
-                number = stale.name.split(".")[1]
-                if number.isdigit() and int(number) <= epoch:
-                    stale.unlink(missing_ok=True)
+            self._unlink_superseded(epoch)
             return rows - len(kept)
         finally:
             conn.close()
+
+    def _prune_move_maps(self, conn: sqlite3.Connection, indexes: Sequence[Index], epoch: int) -> None:
+        oldest = min((e for ix in indexes if (e := _oldest_epoch(ix, self.space)) is not None), default=epoch)
+        conn.execute("DELETE FROM fwd WHERE epoch < ?", (min(oldest, epoch),))
+
+    def _unlink_superseded(self, epoch: int) -> None:
+        for stale in self.dir.glob("vectors.*.f32"):
+            number = stale.name.split(".")[1]
+            if number.isdigit() and int(number) <= epoch:
+                stale.unlink(missing_ok=True)
 
 
 def _oldest_epoch(index: Index, space: str) -> int | None:

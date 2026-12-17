@@ -1,5 +1,3 @@
-"""Property-based verification of pure, algorithmic, and metamorphic contracts."""
-
 from __future__ import annotations
 
 import base64
@@ -254,22 +252,20 @@ def test_metamorphic_search_laws(seed: int, neg_cos: bool, n1: int, extra_n: int
         for st_arg, fusion in ((None, "narrow"), (store, "narrow"), (store, "rrf")):
             assert search(ix, q, n=n1, scope=set(ids), store=st_arg, fusion=fusion) == search(
                 ix, q, n=n1, store=st_arg, fusion=fusion
-            )  # type: ignore[arg-type]
-            rs = search(ix, q, n=n2, scope=s, store=st_arg, fusion=fusion)[0]  # type: ignore[arg-type]
-            rt = search(ix, q, n=n2, scope=t, store=st_arg, fusion=fusion)[0]  # type: ignore[arg-type]
+            )
+            rs = search(ix, q, n=n2, scope=s, store=st_arg, fusion=fusion)[0]
+            rt = search(ix, q, n=n2, scope=t, store=st_arg, fusion=fusion)[0]
             assert {h.doc for h in rs} <= s
             s_kw = bool(_keyword_docs(ix.conn, q, scope_ords(ix.conn, s), 40)[0])
             t_kw = bool(_keyword_docs(ix.conn, q, scope_ords(ix.conn, t), 40)[0])
             if not (fusion == "narrow" and st_arg is not None and not s_kw and t_kw):
                 assert len(rs) <= len(rt)
             if st_arg is not None:
-                # Zero-keyword-hit vector branch must still obey scope
-                no_kw = search(ix, "nomatch", n=n2, scope=s, store=store, fusion=fusion)[0]  # type: ignore[arg-type]
+                no_kw = search(ix, "nomatch", n=n2, scope=s, store=store, fusion=fusion)[0]
                 assert {h.doc for h in no_kw} <= s
-                # EmbedderUnavailable degrades to exact keyword results with truthful Remainder
                 emb.unavailable = True
                 try:
-                    deg_hits, deg_rem = search(ix, q, n=n1, scope=s, store=store, fusion=fusion)  # type: ignore[arg-type]
+                    deg_hits, deg_rem = search(ix, q, n=n1, scope=s, store=store, fusion=fusion)
                 finally:
                     emb.unavailable = False
                 kw_s, kw_rem = search(ix, q, n=n1, scope=s)
@@ -284,14 +280,14 @@ def test_metamorphic_search_laws(seed: int, neg_cos: bool, n1: int, extra_n: int
         if pos >= 2 and matches(ix, q):
             with resolved(ix, store) as got:
                 assert got is not None
-                before = [int(got[1].doc[p]) for p in vector_top(*got, qv, pos, None)[0]]
+                before = [int(got[1].doc_ord[p]) for p in vector_top(*got, qv, pos, None)[0]]
             irrel, ones = "unrelated quiet zulu", np.ones(DIM, np.float32)
             emb.overrides[irrel] = -qv if neg_cos else (ones - (ones @ qv) * qv)
             put_text(ix, "zz-irrel", [irrel])
             ix.embed_missing(store)
             with resolved(ix, store) as got:
                 assert got is not None
-                assert [int(got[1].doc[p]) for p in vector_top(*got, qv, pos, None)[0]] == before
+                assert [int(got[1].doc_ord[p]) for p in vector_top(*got, qv, pos, None)[0]] == before
             for fusion in ("narrow", "rrf"):
                 assert "zz-irrel" not in {h.doc for h in search(ix, q, n=min(n1, pos), store=store, fusion=fusion)[0]}
 
@@ -369,9 +365,6 @@ def test_embed_missing_coverage_matches_probe_after_forget_compact(n_docs: int, 
 @S
 @given(n_docs=st.integers(1, 9), batch=st.integers(1, 4), dropped=st.integers(0, 2))
 def test_embed_missing_moves_generation_at_most_once_per_call(n_docs: int, batch: int, dropped: int) -> None:
-    """A call that maps docs moves ``generation`` once, however many batches it runs: equal
-    generations mean the same reads, and only the first bump tells a cache that. The remap after
-    a compaction (which embeds nothing) included."""
     old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -394,8 +387,6 @@ def test_embed_missing_moves_generation_at_most_once_per_call(n_docs: int, batch
         vectors_mod._DOC_BATCH = old_batch
 
 
-#: How a writer's connection holds its writes: Python's default (the first write opens a
-#: transaction), and the two ways to have none, where every statement commits on its own.
 _WRITER_MODES = {"default": {}, "autocommit": {"autocommit": True}, "isolation_level=None": {"isolation_level": None}}
 
 
@@ -405,16 +396,11 @@ _WRITER_MODES = {"default": {}, "autocommit": {"autocommit": True}, "isolation_l
 def test_an_outside_reader_never_sees_two_reads_under_one_generation(
     mode: str, n_docs: int, batch: int, outage: int | None
 ) -> None:
-    """``generation`` is a cache key: every state another connection can see that shares a
-    generation reads the same ``doc_vectors``. The reader looks before the call, at every embed
-    call (between batches) and after the caller commits, whatever the writer's connection mode.
-    An ``outage`` at the embed call of that index stops the run part way, and the caller commits
-    the batches mapped before it, as the archive example's ``embed_pending`` does."""
     old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch
     try:
         with tempfile.TemporaryDirectory() as d:
             writer = sqlite3.connect(Path(d) / "ix.db", **_WRITER_MODES[mode])
-            writer.execute("PRAGMA synchronous = OFF")  # visibility is the point here, not durability
+            writer.execute("PRAGMA synchronous = OFF")
             reader = sqlite3.connect(Path(d) / "ix.db", autocommit=True)
             ix = Index.ensure_schema(writer)
             for i in range(n_docs):
@@ -474,9 +460,6 @@ def test_overflow_and_bad_vectors_rejected(tmp_path: Path) -> None:
 @S
 @given(depth=st.integers(0, 3), write=st.sampled_from(("add", "forget", "embed_missing")))
 def test_a_store_write_makes_the_directories_it_created_durable(depth: int, write: str) -> None:
-    """Every directory the first write creates is fsynced (its entries), and so is the parent of
-    the topmost one (the entry naming it), before the first COMMIT on ``space.sqlite``: no row
-    count the store commits can rely on a directory entry a power loss could still drop."""
     events: list[tuple[str, object]] = []
     real_fsync, real_sqlite3 = store_mod._fsync_dir, store_mod.sqlite3
 
@@ -503,7 +486,7 @@ def test_a_store_write_makes_the_directories_it_created_durable(depth: int, writ
             first_commit = events.index(("sql", "COMMIT"))
             assert {*created, created[-1].parent} <= {p for kind, p in events[:first_commit] if kind == "fsync"}
             events.clear()
-            store.forget("nobody")  # a later write creates nothing, and fsyncs no directory for it
+            store.forget("nobody")
             assert [p for kind, p in events if kind == "fsync"] == []
     finally:
         store_mod._fsync_dir, store_mod.sqlite3 = real_fsync, real_sqlite3
@@ -516,9 +499,6 @@ def _tree(base: Path) -> list[tuple[str, bool]]:
 @S
 @given(depth=st.integers(1, 4), dirs=st.integers(0, 4), file_next=st.booleans())
 def test_make_dirs_fails_and_creates_as_mkdir_p_does(depth: int, dirs: int, file_next: bool) -> None:
-    """``_make_dirs`` is ``mkdir -p`` plus fsyncs: on any layout of directories, then a file or
-    nothing, along the path, it raises what ``os.makedirs(path, exist_ok=True)`` raises (a file in
-    the way included) and leaves the same tree."""
     dirs = min(dirs, depth)
     outcomes = []
     with tempfile.TemporaryDirectory() as d:

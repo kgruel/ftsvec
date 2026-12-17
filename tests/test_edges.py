@@ -1,5 +1,3 @@
-"""Non-state-machine edge cases: DDL atomicity, binary crash recovery, locking, validation, and scale boundaries."""
-
 from __future__ import annotations
 
 import os
@@ -43,9 +41,6 @@ def _vecs(n: int, seed: int = 0) -> np.ndarray:
     return np.random.default_rng(seed).normal(size=(n, DIM)).astype(np.float32)
 
 
-# --- Index DDL atomicity, read-only / query_only, schema mismatch, drop ---
-
-
 def test_absent_index_readonly_and_query_only(tmp_path: Path) -> None:
     empty_path = tmp_path / "empty.db"
     sqlite3.connect(empty_path).close()
@@ -55,14 +50,13 @@ def test_absent_index_readonly_and_query_only(tmp_path: Path) -> None:
     assert not ix.present and ix.generation == 0 and ix.hashes() == set()
     assert search(ix, "x")[0] == [] and matches(ix, "x") == set() and match_units(ix, "d", "x") == []
     assert ix.coverage(store) == Coverage(0, 0, 0, 0) and doc_vectors(ix, store).ids == []
-    assert not (tmp_path / "v").exists()  # read probes never create store dir
+    assert not (tmp_path / "v").exists()
     with pytest.raises(RuntimeError, match="ensure_schema"):
         ix.put("d", [], [])
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         Index.ensure_schema(ro_empty)
     assert ro_empty.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
 
-    # PRAGMA query_only forbids temp tables; scope must work without them
     db_path = tmp_path / "app.db"
     w = sqlite3.connect(db_path)
     wix = Index.ensure_schema(w)
@@ -96,7 +90,6 @@ def test_schema_mismatch_drop_neutrality_and_never_commits(tmp_path: Path) -> No
 
 
 def test_ddl_savepoint_atomicity(tmp_path: Path) -> None:
-    # Outside a caller transaction, ensure_schema lands whole even if later writes roll back
     p1 = tmp_path / "a.db"
     c1 = sqlite3.connect(p1)
     ix = Index.ensure_schema(c1)
@@ -105,7 +98,6 @@ def test_ddl_savepoint_atomicity(tmp_path: Path) -> None:
     other = Index(sqlite3.connect(p1))
     assert other.present and other.holder == ix.holder and other.generation == 0
 
-    # Inside a caller transaction, ensure_schema rolls back with it
     p2 = tmp_path / "b.db"
     c2 = sqlite3.connect(p2)
     c2.execute("CREATE TABLE app (x)")
@@ -114,7 +106,6 @@ def test_ddl_savepoint_atomicity(tmp_path: Path) -> None:
     c2.rollback()
     assert _tables(c2) == set() and not Index(sqlite3.connect(p2)).present
 
-    # Mid-DDL failures roll back cleanly via savepoint
     c3 = sqlite3.connect(tmp_path / "c.db")
     c3.set_authorizer(_deny(sqlite3.SQLITE_CREATE_TABLE, "searchidx_vrows"))
     with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
@@ -131,23 +122,18 @@ def test_ddl_savepoint_atomicity(tmp_path: Path) -> None:
     assert _tables(c3) == before and matches(Index(c3), "alpha") == {"d"}
 
 
-# --- VectorStore binary format, crash recovery, locking, header/meta errors ---
-
-
 def test_store_dim_identity_format_and_header_errors(tmp_path: Path) -> None:
     store = VectorStore(tmp_path / "v", StubEmbedder("one"))
     store.add(["a"], _vecs(1))
     assert all(b"ftsvec" not in p.read_bytes().lower() for p in store.dir.rglob("*"))
     with pytest.raises(ValueError, match="dimension"):
         store.add(["b"], np.ones((1, DIM + 1), np.float32))
-    # Corrupt vector file header raises
     vpath = store.dir / "vectors.0.f32"
     orig = vpath.read_bytes()
     vpath.write_bytes(b"BADMAGIC" + orig[8:])
     with pytest.raises(ValueError, match="header"):
         store._snapshot()
     vpath.write_bytes(orig)
-    # Meta identity / format mismatch raises
     c = sqlite3.connect(store.dir / "space.sqlite")
     c.execute("UPDATE meta SET value = '99' WHERE key = 'format'")
     c.commit()
@@ -162,7 +148,6 @@ def test_store_dim_identity_format_and_header_errors(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("left", [b"", MAGIC[:5], header(DIM * 2, 0), header(DIM * 2, 0) + b"\x01" * (DIM * 8)])
 def test_store_crash_recovery_tail_and_first_commit(store: VectorStore, left: bytes) -> None:
-    # Crash before first commit (meta rows=0, dim=0 with corrupt file)
     store.add(["seed"], _vecs(1))
     c = sqlite3.connect(store.dir / "space.sqlite")
     c.execute("DELETE FROM vec")
@@ -172,7 +157,6 @@ def test_store_crash_recovery_tail_and_first_commit(store: VectorStore, left: by
     (store.dir / "vectors.0.f32").write_bytes(left)
     raw = _vecs(2, 3)
     assert store.add(["a", "b"], raw) == 2
-    # Uncommitted tail: reader ignores without truncating; next writer truncates under lock
     path = store.dir / "vectors.0.f32"
     with open(path, "ab") as fh:
         fh.write(b"\xff" * (DIM * 4 * 2 + 7))
@@ -190,7 +174,6 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
     put_text(kept, "s", ["secret text"])
     kept.embed_missing(store)
     kept.conn.commit()
-    # Rolled-back index stays registered until forgotten
     c_gone = sqlite3.connect(tmp_path / "gone.db")
     c_gone.execute("BEGIN")
     gone = Index.ensure_schema(c_gone)
@@ -202,7 +185,6 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
         store.compact(kept)
     store.forget(gone.holder or "")
 
-    # Compact holds write lock while reading hashes(), leaves newer vector files alone, and erases dropped bytes
     put_text(kept, "s", [])
     kept.conn.commit()
     later = store._path(2)
@@ -222,13 +204,10 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
                 other.close()
             return kept.hashes()
 
-    assert store.compact(_Probe()) == 2  # type: ignore[arg-type]
+    assert store.compact(_Probe()) == 2
     assert tried == ["database is locked"] and later.exists() and not store._path(0).exists()
     secret = (np.full(DIM, 7.25, np.float32) / np.linalg.norm(np.full(DIM, 7.25, np.float32))).tobytes()
     assert not any(secret in p.read_bytes() for p in store.dir.glob("vectors.*"))
-
-
-# --- Validation, error propagation, snippet exhaustion, scale boundaries, hash-seed ---
 
 
 def test_validation_and_error_propagation(tmp_path: Path) -> None:
@@ -245,7 +224,7 @@ def test_validation_and_error_propagation(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         search(ix, "x", n=0)
     with pytest.raises(ValueError):
-        search(ix, "x", fusion="bad")  # type: ignore[arg-type]
+        search(ix, "x", fusion="bad")
     with pytest.raises(ValueError, match="max_texts"):
         ix.embed_missing(store, max_texts=-1)
     with pytest.raises(RuntimeError, match="bug"):
@@ -266,7 +245,6 @@ def test_snippet_elision_and_sentinel_exhaustion(ix: Index) -> None:
 
 
 def test_deepening_paging_and_mmr_horizon(tmp_path: Path) -> None:
-    # Crowded narrow pool deepens by replay without reordering or raising scores
     emb = StubEmbedder()
     store = VectorStore(tmp_path / "v", emb)
     ix = Index.ensure_schema(sqlite3.connect(":memory:"))
@@ -283,7 +261,6 @@ def test_deepening_paging_and_mmr_horizon(tmp_path: Path) -> None:
     hits = search(ix, "beacon", n=3, store=store)[0]
     assert [h.doc for h in hits] == ["a", "b", "d"] and hits[2].score == hits[1].score < hits[0].score
 
-    # MMR horizon stops duplicate selections after `want`
     e4 = np.eye(4, dtype=np.float32)
     picks, order = mmr(
         np.array([0.9, 0.9, 0.9, 0.3, 0.29], np.float32),
@@ -293,7 +270,6 @@ def test_deepening_paging_and_mmr_horizon(tmp_path: Path) -> None:
     )
     assert [i for i, _ in picks] == [0, 3] and order == [0, 1, 3]
 
-    # Keyword recall pages past one doc filling the 50-unit first page
     ix2 = Index.ensure_schema(sqlite3.connect(":memory:"))
     ix2.put("big", [Unit(f"u{i}", "beacon beacon") for i in range(80)], [])
     for i in range(6):

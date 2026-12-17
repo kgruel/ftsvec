@@ -1,7 +1,4 @@
-"""Ratchets 1, 2 and 4 (ratchet 3 lives in test_writes_are_per_doc.py), and review fix 1.
-
-Every allowlist here may only shrink. Growing one is a reviewed edit with a reason.
-"""
+"""Every allowlist here may only shrink. Growing one is a reviewed edit with a reason."""
 
 from __future__ import annotations
 
@@ -19,15 +16,11 @@ SRC = Path(ftsvec.__file__).parent
 ROOT = SRC.parent.parent
 MODULES = sorted(SRC.glob("*.py"))
 
-# Ratchet 1: which modules may import numpy at run time.
 NUMPY_ALLOWED = {"rank.py", "store.py", "vectors.py", "search.py"}
-# Review fix 1: no bundled embedder, so nothing reaches a network or reads config.
 FORBIDDEN_MODULES = {"http", "urllib.request", "socket", "tomllib", "ssl", "fastembed", "httpx", "requests"}
-# Ratchet 2: no ambient state.
-AMBIENT_ALLOWED: set[tuple[str, str]] = {
-    # The index's holder id: drawn once by ensure_schema and stored in searchidx_meta, so
-    # no read depends on it. Two indexes sharing a store must never draw the same id.
-    ("index.py", "import secrets"),
+AMBIENT_ALLOWED: dict[tuple[str, str], str] = {
+    ("index.py", "import secrets"): "the index's holder id: drawn once by ensure_schema and stored in"
+    " searchidx_meta, so no read depends on it; two indexes sharing a store must never draw the same id",
 }
 AMBIENT_NAMES = {
     "os.environ",
@@ -57,12 +50,10 @@ AMBIENT_MODULES = {
     "random",
     "uuid",
 }
-# Ratchet 4: the knob set.
 SEARCH_KNOBS = {"index", "q", "n", "scope", "store", "fusion"}
 
 
 def _runtime_imports(path: Path) -> set[str]:
-    """Imported module names, ignoring ``if TYPE_CHECKING:`` blocks."""
     tree = ast.parse(path.read_text())
     out: set[str] = set()
 
@@ -104,7 +95,6 @@ def test_importing_loads_nothing_but_stdlib_and_numpy() -> None:
 
 
 def test_no_bundled_embedders_or_presets() -> None:
-    """Review fix 1: only the Embedder protocol and EmbedderUnavailable ship."""
     names = {p.name for p in SRC.iterdir()}
     assert not {"embedders", "embedders.py", "presets.py", "embed_presets.toml"} & names
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
@@ -125,7 +115,7 @@ def _ambient_uses(path: Path) -> set[str]:
                 found.add(dotted)
         elif isinstance(node, ast.Name) and node.id in {"getenv", "expanduser"}:
             found.add(node.id)
-        elif isinstance(node, ast.ImportFrom) and node.module:  # from os import environ
+        elif isinstance(node, ast.ImportFrom) and node.module:
             found |= {f"{node.module}.{a.name}" for a in node.names if f"{node.module}.{a.name}" in AMBIENT_NAMES}
         elif (
             isinstance(node, ast.Constant)
@@ -138,9 +128,9 @@ def _ambient_uses(path: Path) -> set[str]:
 
 
 def test_no_ambient_state() -> None:
-    """Ratchet 2. The one allowed use is the index's holder id (see AMBIENT_ALLOWED)."""
     uses = {(p.name, use) for p in MODULES for use in _ambient_uses(p)}
-    assert uses <= AMBIENT_ALLOWED, uses - AMBIENT_ALLOWED
+    assert all(reason.strip() for reason in AMBIENT_ALLOWED.values()), "an allowlist entry has no reason"
+    assert uses <= AMBIENT_ALLOWED.keys(), uses - AMBIENT_ALLOWED.keys()
 
 
 def test_ambient_detector_has_teeth(tmp_path: Path) -> None:
@@ -197,8 +187,6 @@ def test_public_surface() -> None:
 
 
 def test_public_methods() -> None:
-    """The classes' public names are those docs/api.md documents; the library's own read helpers are private."""
-
     def public(cls: type) -> set[str]:
         return {name for name in vars(cls) if not name.startswith("_")}
 

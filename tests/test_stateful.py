@@ -1,5 +1,3 @@
-"""Stateful oracle testing the full Index + multi-holder VectorStore lifecycle."""
-
 from __future__ import annotations
 
 import sqlite3
@@ -291,7 +289,7 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         scope=st.one_of(st.none(), st.sets(st_doc, max_size=5)),
         fusion=st.sampled_from(("narrow", "rrf")),
     )
-    def check_queries(self, k: int, q: str, n: int, scope: set[str] | None, fusion: str) -> None:
+    def check_queries(self, k: int, q: str, n: int, scope: set[str] | None, fusion: ftsvec.Fusion) -> None:
         if not self._vectored_docs(k) and self._vectored_docs(1 - k):
             k = 1 - k
         ix = self.ixs[k]
@@ -304,7 +302,7 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         assert kw_rem == Remainder("keyword", "no-store", len(in_scope), whole_or)
         self._assert_hits(k, kw_hits, n, scope, q)
 
-        hyb_hits, hyb_rem = ftsvec.search(ix, q, n=n, scope=scope, store=self.store, fusion=fusion)  # type: ignore[arg-type]
+        hyb_hits, hyb_rem = ftsvec.search(ix, q, n=n, scope=scope, store=self.store, fusion=fusion)
         self._assert_hits(k, hyb_hits, n, scope, q)
         if not vectored:
             assert (hyb_hits, hyb_rem) == (kw_hits, Remainder("keyword", "no-vectors", len(in_scope), whole_or))
@@ -313,7 +311,7 @@ class FtsvecStateMachine(RuleBasedStateMachine):
             assert hyb_rem == Remainder("hybrid", None, len(in_scope - vectored), exp_or)
             self.embedder.unavailable = True
             try:
-                deg = ftsvec.search(ix, q, n=n, scope=scope, store=self.store, fusion=fusion)  # type: ignore[arg-type]
+                deg = ftsvec.search(ix, q, n=n, scope=scope, store=self.store, fusion=fusion)
             finally:
                 self.embedder.unavailable = False
             assert deg == (
@@ -352,7 +350,7 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         assert a.coverage(self.store) == b.coverage(self.store)
         assert ftsvec.matches(a, q, scope=scope) == ftsvec.matches(b, q, scope=scope)
         for st_arg, fusion in ((None, "narrow"), (self.store, "narrow"), (self.store, "rrf")):
-            assert ftsvec.search(a, q, n=n, scope=scope, store=st_arg, fusion=fusion) == ftsvec.search(  # type: ignore[arg-type]
+            assert ftsvec.search(a, q, n=n, scope=scope, store=st_arg, fusion=fusion) == ftsvec.search(
                 b, q, n=n, scope=scope, store=st_arg, fusion=fusion
             )
         for kinds in (None, {"exchange"}):

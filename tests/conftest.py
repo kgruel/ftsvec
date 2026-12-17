@@ -1,5 +1,3 @@
-"""Shared fixtures: an in-memory index, a deterministic stub embedder, and put_text."""
-
 from __future__ import annotations
 
 import hashlib
@@ -16,12 +14,6 @@ DIM = 32
 
 
 class StubEmbedder:
-    """Bag of words hashed into DIM buckets with sha256 (never Python's hash), plus overrides.
-
-    Texts that share words get a positive cosine. ``overrides`` pins a text to a vector;
-    ``unavailable`` makes every call raise EmbedderUnavailable. ``calls`` counts texts.
-    """
-
     def __init__(self, identity: str = "stub|bow|v1|32") -> None:
         self.identity = identity
         self.overrides: dict[str, np.ndarray] = {}
@@ -69,7 +61,6 @@ def store(tmp_path: Path, embedder: StubEmbedder) -> VectorStore:
 
 
 def put_text(ix: Index, doc: str, texts: Sequence[str], *, kind: str = "") -> list[Unit]:
-    """Put a doc whose units are ``texts`` (anchors ``<doc>#<i>``), windowed into chunks."""
     units = [Unit(f"{doc}#{i}", t) for i, t in enumerate(texts)]
     chunks = window(units)
     if kind:

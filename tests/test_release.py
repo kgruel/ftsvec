@@ -1,10 +1,3 @@
-"""The release workflow refuses a tag that does not name the project's version.
-
-With ``skip-existing: true``, a tag pushed without a version bump builds the old version, skips
-the upload and reports success. The guard step in ``publish.yml`` runs here as bash, against
-this checkout's ``pyproject.toml``.
-"""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +17,6 @@ GUARD = "Check the tag names the project version"
 
 
 def _guard_script() -> str:
-    """The ``run: |`` block of the guard step, dedented."""
     lines = WORKFLOW.read_text().splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {GUARD}")
     run = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "run: |")
@@ -38,7 +30,6 @@ def _guard_script() -> str:
 
 
 def _publish_steps() -> list[str]:
-    """Step names of the publish job, in order."""
     text = WORKFLOW.read_text()
     job = text[text.index("\n  publish:") :]
     return [name or uses for name, uses in re.findall(r"^      - (?:name: (.+)|uses: (.+))$", job, re.M)]
@@ -59,8 +50,6 @@ def _guard(ref_type: str, ref_name: str) -> subprocess.CompletedProcess[bytes]:
     ref_name=st.one_of(st.sampled_from(_NAMES), st.text(st.characters(exclude_characters="\0"), min_size=1)),
 )
 def test_publish_runs_only_from_the_tag_v_plus_the_version(ref_type: str, ref_name: str) -> None:
-    """A push of tag ``v<version>`` passes, and nothing else does: another tag, or a manual run
-    (``workflow_dispatch``) from a branch, even one named ``v<version>``."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     ref_name = ref_name.format(version) if ref_name in _NAMES else ref_name
     ran = _guard(ref_type, ref_name)
@@ -68,6 +57,5 @@ def test_publish_runs_only_from_the_tag_v_plus_the_version(ref_type: str, ref_na
 
 
 def test_the_guard_runs_on_the_checkout_before_the_build() -> None:
-    """It reads ``pyproject.toml``, which a fresh runner has only after ``actions/checkout``."""
     steps = _publish_steps()
     assert steps.index("actions/checkout@v4") < steps.index(GUARD) < steps.index("Build distributions")

@@ -1,44 +1,3 @@
-"""A second consumer: semantic ``search_archive`` over an archive catalog, sketched without touching it.
-
-The shapes follow a typical archive catalog: an item is keyed by ``(platform, item_type, item_id)``, its doc id is the item
-key ``platform:item_type:item_id`` (``item_key``), and it indexes four
-fields (title, body, author, keywords); ``catalog_keys`` lists every item of a platform;
-a rebuild replaces one platform; an incremental pass replaces the dirty keys; readers open
-the catalog ``mode=ro`` with ``row_factory = sqlite3.Row``.
-
-What the sketch keeps from the host's rules:
-
-* **No retries.** A 429 or 5xx from the embedding endpoint raises
-  ``EmbedderUnavailable`` at once: search answers by keyword and says why, and
-  ``embed_pending`` stops where it is (the next run resumes, embedding nothing twice).
-  A 401 or 403 is not an outage. It raises ``EmbedderRefused`` for the operator, the
-  way a platform's latch does.
-* **Per-platform rebuilds.** ``purge_platform`` deletes the platform's docs by reading the
-  host's own ``catalog_keys`` before the host purges them; nothing else is touched.
-* **Deleting ``search.db`` and re-ingesting** is how the host rebuilds a derived database.
-  The new index draws a new holder, so ``embed_pending`` forgets the replaced one before it
-  compacts (one index per store; with two, record the live holders instead).
-
-The space identity leaves out the endpoint's host: the same model served from a laptop
-or a homelab is one space, so moving the endpoint re-embeds nothing.
-
-**One keyword unit per item.** ``items_fts`` has one row per item with the four fields as
-columns, and a query's terms may match across them ("pg harbour" finds pg's story about
-a harbour). So each item is one unit holding the four fields; the chunks window only the
-prose (title and body paragraphs) under the same anchor, and author and keywords are not
-embedded. The price is the field: a hit cannot say which column matched, and a quoted
-phrase can run from one field into the next, where ``items_fts`` keeps it in one column.
-
-**What search_archive's other parameters become.** Every filter that picks items is a
-``scope`` built from the host's catalog SQL, as ``platform`` and ``item_type`` are here:
-``min_date``/``max_date``, ``relation``, ``tags`` and ``exclude_platforms`` are more
-``WHERE`` clauses on the same query. ``mode="phrase"`` is a quoted query. What ranks or
-pages the catalog itself stays with ``items_fts``: ``mode="raw"`` (FTS5 syntax and
-column prefixes, which this library searches for literally), ``sort`` by date,
-``cursor``, ``total`` and ``detail``. A host that keeps those keeps ``items_fts`` beside
-this index: two FTS5 tables over the same text.
-"""
-
 from __future__ import annotations
 
 import re
@@ -52,7 +11,6 @@ import numpy as np
 
 import ftsvec
 
-#: ``post(path, payload) -> (status, body)``: the host's own HTTP client, injected.
 Post = Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]]
 
 
@@ -68,12 +26,10 @@ class Item:
 
 
 class EmbedderRefused(Exception):
-    """The endpoint refused the credentials (401/403). An operator has to look."""
+    pass
 
 
 class HttpEmbedder:
-    """An OpenAI-compatible ``/embeddings`` client over the host's transport. Never retries."""
-
     def __init__(self, post: Post, *, model: str, dims: int, document_prefix: str = "", query_prefix: str = ""):
         self.post = post
         self.model, self.dims = model, dims
@@ -84,7 +40,7 @@ class HttpEmbedder:
         payload = {"model": self.model, "input": [self.prefixes[role] + t for t in texts], "dimensions": self.dims}
         try:
             status, body = self.post("/embeddings", payload)
-        except OSError as exc:  # connection refused, timeout: an outage
+        except OSError as exc:
             raise ftsvec.EmbedderUnavailable(str(exc)) from exc
         if status in (401, 403):
             raise EmbedderRefused(f"embedding endpoint refused credentials ({status})")
@@ -95,13 +51,10 @@ class HttpEmbedder:
         return np.array([row["embedding"] for row in body["data"]], dtype=np.float32)
 
 
-#: The platform is the prefix of a typed reference.
 _PLATFORM = re.compile(r"[a-z][a-z0-9-]*")
 
 
 def item_key(platform: str, item_type: str, item_id: str) -> str:
-    """The item's doc id, ``platform:item_type:item_id``: a typed reference whose prefix is the
-    platform. The id is last and opaque, so a Telegram ``chat:msg`` id needs no escaping."""
     if not _PLATFORM.fullmatch(platform):
         raise ValueError(f"platform must match [a-z][a-z0-9-]*, got {platform!r}")
     if not item_type or ":" in item_type:
@@ -112,24 +65,25 @@ def item_key(platform: str, item_type: str, item_id: str) -> str:
 
 
 def parse_item_key(key: str) -> tuple[str, str, str]:
-    """``(platform, item_type, item_id)`` from ``item_key``'s form, split at the first two ``:``."""
     platform, _, rest = key.partition(":")
     item_type, _, item_id = rest.partition(":")
     return platform, item_type, item_id
 
 
 def put_item(ix: ftsvec.Index, item: Item) -> None:
-    """One keyword unit holding every indexed field (as items_fts has one row); prose chunks."""
     fields = "\n".join(f for f in (item.title, item.body, item.author, item.keywords) if f)
     paragraphs = [p.strip() for p in item.body.split("\n\n") if p.strip()]
     prose = [ftsvec.Unit("item", t) for t in ([item.title] if item.title else []) + paragraphs]
     ix.put(item_key(item.platform, item.item_type, item.item_id), [ftsvec.Unit("item", fields)], ftsvec.window(prose))
 
 
+def _catalog_keys(conn: sqlite3.Connection, platform: str) -> list[tuple[str, str]]:
+    return conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,)).fetchall()
+
+
 def purge_platform(conn: sqlite3.Connection, platform: str) -> int:
-    """Delete one platform's docs, found through the host's catalog_keys (call before the host purges)."""
     ix = ftsvec.Index(conn)
-    keys = conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,)).fetchall()
+    keys = _catalog_keys(conn, platform)
     for item_type, item_id in keys:
         ix.delete(item_key(platform, item_type, item_id))
     return len(keys)
@@ -138,23 +92,19 @@ def purge_platform(conn: sqlite3.Connection, platform: str) -> int:
 def index_items(
     conn: sqlite3.Connection, platform: str, items: Iterable[Item], *, dirty: Iterable[tuple[str, str]] | None = None
 ) -> None:
-    """Runs inside index_platform's catalog transaction. ``dirty=None`` is a rebuild.
-
-    ``put`` replaces a doc whole and leaves an unchanged one alone, so only the keys that are
-    gone are deleted: the platform's ``catalog_keys`` on a rebuild, the ``dirty`` keys on an
-    incremental pass. Deleting an item that is put again would drop its row maps (it reads as
-    unvectored until the next ``embed_pending``) and move ``generation`` twice.
-    """
     ix = ftsvec.Index.ensure_schema(conn)
     items = list(items)
     present = {(item.item_type, item.item_id) for item in items}
-    if dirty is None:
-        dirty = conn.execute("SELECT item_type, item_id FROM catalog_keys WHERE platform = ?", (platform,)).fetchall()
-    for item_type, item_id in dirty:
-        if (item_type, item_id) not in present:
-            ix.delete(item_key(platform, item_type, item_id))
+    _delete_gone(ix, platform, _catalog_keys(conn, platform) if dirty is None else dirty, present)
     for item in items:
         put_item(ix, item)
+
+
+def _delete_gone(
+    ix: ftsvec.Index, platform: str, candidates: Iterable[tuple[str, str]], present: set[tuple[str, str]]
+) -> None:
+    for item_type, item_id in set(candidates) - present:
+        ix.delete(item_key(platform, item_type, item_id))
 
 
 def store(root: Path, embedder: HttpEmbedder) -> ftsvec.VectorStore:
@@ -162,25 +112,21 @@ def store(root: Path, embedder: HttpEmbedder) -> ftsvec.VectorStore:
 
 
 def embed_pending(conn: sqlite3.Connection, vectors: ftsvec.VectorStore) -> ftsvec.Coverage | str:
-    """End of ``./stream ingest``: embed what is new. An outage leaves the rest for the next run.
-
-    Commits the catalog before compacting: compaction drops the vectors of texts the
-    index no longer holds, and a catalog transaction rolled back after it would bring
-    those texts back without their (paid-for) vectors.
-    """
     try:
         coverage = ftsvec.Index(conn).embed_missing(vectors)
     except ftsvec.EmbedderUnavailable as exc:
-        conn.commit()  # keep the rows mapped before the outage
+        conn.commit()
         return f"embedding paused: {exc}"
+    _commit_then_compact(conn, vectors)
+    return coverage
+
+
+def _commit_then_compact(conn: sqlite3.Connection, vectors: ftsvec.VectorStore) -> None:
     conn.commit()
     ix = ftsvec.Index(conn)
-    # This store serves one index, so any other holder is an index the host replaced (it
-    # deleted search.db and re-ingested). compact refuses while one is registered.
     for replaced in vectors.holders() - {ix.holder}:
         vectors.forget(replaced)
-    vectors.compact(ix)  # drop vectors of edited or purged items
-    return coverage
+    vectors.compact(ix)
 
 
 def search_archive(
@@ -192,7 +138,6 @@ def search_archive(
     item_type: str | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """The MCP tool's reply: hits plus a plain statement of what the list could not cover."""
     scope = None
     if platform is not None or item_type is not None:
         keys = conn.execute(
@@ -222,7 +167,6 @@ def search_archive(
 
 
 def _demo_post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """A stand-in endpoint: hashed bag-of-words vectors, so the demo needs no network or model."""
     import hashlib
     import re
 
@@ -236,7 +180,6 @@ def _demo_post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]
 
 
 def main() -> None:
-    """Index two platforms into a throwaway catalog, embed, and search it."""
     import json
     import tempfile
 

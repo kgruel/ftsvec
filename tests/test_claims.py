@@ -1,10 +1,3 @@
-"""Public claims checked against the code: each test pairs a documented claim with a property
-that exercises it, so a docstring cannot promise what the code does not keep.
-
-The scope of ``or_fallback``, the stale-handle error, ROADMAP.md NOW-6, and what the docs say of a
-handle kept across a rebuild and of ``Coverage.reused``.
-"""
-
 from __future__ import annotations
 
 import sqlite3
@@ -27,7 +20,6 @@ WORDS = ("harbour", "beacon", "lantern", "flour", "keeper")
 
 
 def _said(obj: object) -> str:
-    """The docstring as one line, so a claim can be found across its line breaks."""
     return " ".join((obj.__doc__ or "").split())
 
 
@@ -37,7 +29,6 @@ def _said(obj: object) -> str:
     q=st.lists(st.sampled_from(WORDS), min_size=2, max_size=3).map(" ".join),
 )
 def test_or_fallback_is_never_set_by_a_hybrid_rrf_search(docs: list[str], q: str) -> None:
-    """The claim, scoped: a hybrid RRF search never sets ``or_fallback``. A keyword-only one can."""
     with tempfile.TemporaryDirectory() as d:
         ix = Index.ensure_schema(sqlite3.connect(":memory:"))
         for i, text in enumerate(docs):
@@ -64,7 +55,6 @@ def test_a_keyword_only_rrf_search_can_set_or_fallback() -> None:
     overlap=st.integers(0, 16),
 )
 def test_window_keeps_a_unit_of_at_most_max_whole(units: list[str], target: int, extra: int, overlap: int) -> None:
-    """The claim, scoped: ``max`` bounds the units left whole, not the pieces of a split one."""
     top = target + extra
     chunks = window([Unit(f"u{i}", t) for i, t in enumerate(units)], target=target, max=top, overlap=overlap)
     for i, text in enumerate(units):
@@ -74,7 +64,6 @@ def test_window_keeps_a_unit_of_at_most_max_whole(units: list[str], target: int,
 
 
 def test_window_can_make_a_piece_over_max() -> None:
-    """Why ``never over max`` is not the claim: carry-over onto a sentence just under ``max``."""
     long = "x" * 1532 + "."
     text = " ".join(["Short one."] * 30 + [long, long])
     assert max(estimate_tokens(c.text) for c in window([Unit("u", text)])) > 384
@@ -83,7 +72,6 @@ def test_window_can_make_a_piece_over_max() -> None:
 @S
 @given(base=st.sampled_from(WORDS), lead=st.sampled_from(("the", "an old")))
 def test_match_units_matches_through_the_tokenizer(base: str, lead: str) -> None:
-    """The claim, scoped: the phrase matches as FTS5 sees it, so an inflected form matches."""
     ix = Index.ensure_schema(sqlite3.connect(":memory:"))
     ix.put("d", [Unit("plain", f"{lead} {base}"), Unit("plural", f"{lead} {base}s"), Unit("other", "nothing")], [])
     assert match_units(ix, "d", f"{lead} {base}") == ["plain", "plural"]
@@ -113,10 +101,8 @@ def test_a_stale_handle_says_what_it_saw() -> None:
     fusion=st.sampled_from(("narrow", "rrf")),
 )
 def test_a_hit_anchor_is_one_of_its_anchors_when_the_chunk_has_one(
-    docs: list[list[tuple[str, list[str]]]], q: str, fusion: str
+    docs: list[list[tuple[str, list[str]]]], q: str, fusion: ftsvec.Fusion
 ) -> None:
-    """The claim, scoped (ROADMAP.md NOW-6): ``anchor in anchors`` whenever the chunk has an
-    anchor; a chunk put with ``anchors=()`` gives ``anchor == ""``."""
     with tempfile.TemporaryDirectory() as d:
         ix = Index.ensure_schema(sqlite3.connect(":memory:"))
         for i, chunks in enumerate(docs):
@@ -124,13 +110,12 @@ def test_a_hit_anchor_is_one_of_its_anchors_when_the_chunk_has_one(
             ix.put(f"d{i}", units, [Chunk(w, tuple(dict.fromkeys(a))) for w, a in chunks])
         store = VectorStore(Path(d) / "v", StubEmbedder())
         ix.embed_missing(store)
-        for h in search(ix, q, store=store, fusion=fusion)[0]:  # type: ignore[arg-type]
+        for h in search(ix, q, store=store, fusion=fusion)[0]:
             assert h.anchor in h.anchors if h.anchors else h.anchor == "", h
     assert "always one of" not in _said(ftsvec.Hit)
 
 
 def test_a_handle_kept_across_a_rebuild_writes_and_names_the_old_holder(tmp_path: Path) -> None:
-    """What DESIGN.md "Caveats" says of a handle kept across ``drop`` and ``ensure_schema``."""
     conn = sqlite3.connect(":memory:")
     kept = Index.ensure_schema(conn)
     ftsvec.drop(conn)
@@ -148,8 +133,6 @@ def test_a_handle_kept_across_a_rebuild_writes_and_names_the_old_holder(tmp_path
 @S
 @given(texts=st.lists(st.sampled_from(WORDS), min_size=1, max_size=8), batch=st.integers(1, 4))
 def test_reused_counts_texts_an_earlier_batch_of_the_call_embedded(texts: list[str], batch: int) -> None:
-    """``Coverage.reused`` on a fresh store: the distinct texts found stored when their batch looked,
-    which are those an earlier batch embedded, so a text read in two batches is in both counts."""
     from ftsvec import vectors as vectors_mod
 
     old_batch, vectors_mod._DOC_BATCH = vectors_mod._DOC_BATCH, batch

@@ -1,23 +1,3 @@
-"""A read sees one snapshot, however a writer interleaves with it.
-
-Hosts read through ``mode=ro`` connections to WAL databases that
-another process writes. A search runs several statements; without a read transaction
-each one sees the latest commit, so a writer committing between two of them tore the
-search (KeyError on a doc ord, None from a chunk lookup), and a compaction landing
-between the store snapshot and the row-map read made every doc look unvectored.
-
-The index snapshot and the store are two databases, so a compaction can still land
-between a read pinning its index snapshot and reading the store. Rows it moved must stay
-reachable, through its move map or, once that map is deleted, by text key. Rows it
-dropped belonged to docs deleted or changed after the snapshot was pinned; the read must
-then start again on fresh snapshots rather than show such a doc without vectors.
-
-Most tests inject the writer's commit just before the j-th SELECT a read runs (a trace
-callback on the reader's connection, so the interleaving is exact, not timed), for every
-j, and compare the read with the same read on an undisturbed copy. The last runs readers
-in other processes against a writer that adds, deletes and compacts.
-"""
-
 from __future__ import annotations
 
 import multiprocessing
@@ -40,7 +20,6 @@ READS: dict[str, Callable[[Index, VectorStore], object]] = {
     "doc_vectors": lambda ix, st: _plain(doc_vectors(ix, st)),
     "coverage": lambda ix, st: ix.coverage(st),
     "match_units": lambda ix, st: match_units(ix, "d3", "beacon harbour"),
-    # the rewrite hands d3's old ord to d5: a torn read returned a doc outside the scope
     "matches": lambda ix, st: matches(ix, "beacon harbour", scope={"d3"}),
 }
 
@@ -66,7 +45,6 @@ def _build(root: Path) -> tuple[Path, VectorStore]:
 
 
 def _rewrite(path: Path, store: VectorStore) -> None:
-    """Delete every doc and put it back after a new one: every doc ord and unit id changes."""
     conn = sqlite3.connect(path)
     ix = Index(conn)
     for i in range(8):
@@ -79,7 +57,6 @@ def _rewrite(path: Path, store: VectorStore) -> None:
 
 
 def _compact(path: Path, store: VectorStore) -> None:
-    """Compact the store (the orphan row goes, the epoch moves) and remap the index to the new epoch."""
     conn = sqlite3.connect(path)
     ix = Index(conn)
     assert store.compact(ix) == 1
@@ -89,9 +66,6 @@ def _compact(path: Path, store: VectorStore) -> None:
 
 
 def _compact_past(path: Path, store: VectorStore) -> None:
-    """Compact, remap, and compact again. Once remapped, no committed index holds rows of epoch 0,
-    so the second compaction deletes the move map from epoch 0: the map a read that pinned its
-    snapshot before the first compaction would follow."""
     _compact(path, store)
     store.add(["another orphan text"], np.ones((1, DIM), np.float32))
     conn = sqlite3.connect(path)
@@ -100,7 +74,6 @@ def _compact_past(path: Path, store: VectorStore) -> None:
 
 
 def _delete_and_compact(path: Path, store: VectorStore) -> None:
-    """Delete d3, commit, compact: d3's vector goes with the orphan."""
     conn = sqlite3.connect(path)
     ix = Index(conn)
     ix.delete("d3")
@@ -114,7 +87,6 @@ def _is_select(sql: str) -> bool:
 
 
 def _calm(root: Path, name: str) -> tuple[object, int]:
-    """The read on its own copy with no writer about, and how many SELECTs it ran."""
     conn = sqlite3.connect(f"file:{root / 'app.db'}?mode=ro", uri=True)
     ix = Index(conn)
     seen: list[str] = []
@@ -126,7 +98,6 @@ def _calm(root: Path, name: str) -> tuple[object, int]:
 
 
 def _interleaved(root: Path, name: str, writer, j: int) -> object:
-    """The read with ``writer`` committing just before its j-th SELECT."""
     path, store = root / "app.db", VectorStore(root / "vectors", StubEmbedder())
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ix = Index(conn)
@@ -147,8 +118,6 @@ def _interleaved(root: Path, name: str, writer, j: int) -> object:
 
 
 def _runs(tmp_path: Path, name: str, writer) -> tuple[object, object, list[object]]:
-    """The read undisturbed, before ``writer`` and after it, and the read with ``writer``
-    committing just before its j-th SELECT, for every j (the list's j-th entry)."""
     template, calm = tmp_path / "template", tmp_path / "calm"
     _build(template)
     shutil.copytree(template, calm)
@@ -164,19 +133,15 @@ def _runs(tmp_path: Path, name: str, writer) -> tuple[object, object, list[objec
 
 @pytest.mark.parametrize("name", sorted(READS))
 def test_a_writer_committing_mid_read_changes_nothing_it_returns(tmp_path: Path, name: str) -> None:
-    """After the read's first SELECT, a committed rewrite of every doc is invisible to it."""
     before, _after, got = _runs(tmp_path, name, _rewrite)
     assert len(got) >= 2
-    for j, read in enumerate(got):
-        if j == 0:
-            continue  # before the first read the snapshot is not yet taken: the read sees the write
+    _committed_before_the_snapshot, *after_the_snapshot = got
+    for j, read in enumerate(after_the_snapshot, start=1):
         assert read == before, (name, j)
 
 
 @pytest.mark.parametrize("name", sorted(READS))
 def test_a_compaction_mid_read_never_hides_vectors(tmp_path: Path, name: str) -> None:
-    """The index's row maps are read before the store snapshot is taken, so a compaction and remap
-    landing anywhere in a read leave every doc vectored: the old epoch maps forward."""
     before, _after, got = _runs(tmp_path, name, _compact)
     for j, read in enumerate(got):
         assert read == before, (name, j)
@@ -184,10 +149,6 @@ def test_a_compaction_mid_read_never_hides_vectors(tmp_path: Path, name: str) ->
 
 @pytest.mark.parametrize("name", sorted(READS))
 def test_a_read_whose_move_map_was_deleted_still_finds_its_vectors(tmp_path: Path, name: str) -> None:
-    """compact deletes the move maps no committed index needs (they would pile up, one per
-    compaction), but a read that pinned its snapshot earlier may need one. Its vectors are all
-    still in the store, so the read must find them, wherever the compactions land: a missing
-    map hid every doc, and the search fell back to keyword only."""
     before, after, got = _runs(tmp_path, name, _compact_past)
     assert after == before
     for j, read in enumerate(got):
@@ -196,18 +157,12 @@ def test_a_read_whose_move_map_was_deleted_still_finds_its_vectors(tmp_path: Pat
 
 @pytest.mark.parametrize("name", sorted(READS))
 def test_a_read_whose_vectors_were_compacted_away_reads_again(tmp_path: Path, name: str) -> None:
-    """A read that pinned its snapshot while d3 existed, overtaken by d3's deletion and a compaction
-    that drops d3's vectors: that snapshot can no longer be resolved. The read returns what it
-    would before the write or after it, never d3 without its vectors."""
     before, after, got = _runs(tmp_path, name, _delete_and_compact)
     for j, read in enumerate(got):
         assert read in (before, after), (name, j)
 
 
 def test_a_read_in_the_callers_transaction_keeps_vectors_whose_move_map_was_deleted(tmp_path: Path) -> None:
-    """A caller's own read transaction holds one snapshot across its reads, however old. Compactions
-    since it was pinned moved its rows and deleted the map from its epoch; the rows are found by
-    text key, so it keeps every vector."""
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ix = Index(conn)
@@ -219,9 +174,6 @@ def test_a_read_in_the_callers_transaction_keeps_vectors_whose_move_map_was_dele
 
 
 def test_a_read_in_the_callers_transaction_counts_vectors_compacted_away_as_unvectored(tmp_path: Path) -> None:
-    """The stated exception: a doc deleted after the caller's snapshot was pinned, and its vectors
-    compacted away, is still in that snapshot but has no vectors any more. The read cannot start
-    again on a fresh snapshot, so it counts that doc as unvectored, as for a forgotten holder."""
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ix = Index(conn)
@@ -237,9 +189,6 @@ def test_a_read_in_the_callers_transaction_counts_vectors_compacted_away_as_unve
 
 
 def _overtaking(path: Path, store: VectorStore) -> Callable[[str], None]:
-    """A trace callback for a reader's connection: just before each read of the row maps (after
-    the read pinned its snapshot, before it reads the store), delete one more doc and compact its
-    vector away."""
     left = [f"d{i}" for i in range(8)]
 
     def trace(sql: str) -> None:
@@ -255,9 +204,6 @@ def _overtaking(path: Path, store: VectorStore) -> Callable[[str], None]:
 
 
 def test_a_read_overtaken_on_every_attempt_raises(tmp_path: Path) -> None:
-    """When compactions keep dropping vectors of the read's snapshot before it can read the store,
-    the read starts again a few times and then raises CompactionContention, rather than return
-    those docs as unvectored or fall back to keyword search."""
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ix = Index(conn)
@@ -269,7 +215,6 @@ def test_a_read_overtaken_on_every_attempt_raises(tmp_path: Path) -> None:
 def test_store_pin_exhausted_by_moving_vector_files_raises_compaction_contention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When compactions move the vectors file away on every pin attempt, _pin raises CompactionContention."""
     path, store = _build(tmp_path / "db")
     monkeypatch.setattr(store, "_path", lambda epoch: tmp_path / f"missing.{epoch}.f32")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -281,8 +226,6 @@ def test_store_pin_exhausted_by_moving_vector_files_raises_compaction_contention
 
 
 def test_a_read_in_the_callers_transaction_never_starts_again(tmp_path: Path) -> None:
-    """Starting again would find the caller's snapshot unchanged, so a read in the caller's
-    transaction resolves what it can, once, even with a compaction landing inside it."""
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ix = Index(conn)
@@ -295,15 +238,10 @@ def test_a_read_in_the_callers_transaction_never_starts_again(tmp_path: Path) ->
     assert ix.coverage(store).vectored == 7
 
 
-# -- readers in other processes ------------------------------------------------------------------
-
 _ROUNDS = 40
 
 
 def _searching(db: str, root: str, ready, stop, out) -> None:
-    """Hybrid searches on a ``mode=ro`` connection until ``stop``. Every doc the writer commits has
-    vectors, so every search must be hybrid with nothing unvectored and every hit found by vector.
-    Reports how many searches ran, or the first that broke that."""
     try:
         store = VectorStore(Path(root), StubEmbedder())
         ix = Index(sqlite3.connect(f"file:{db}?mode=ro", uri=True))
@@ -326,10 +264,6 @@ def _searching(db: str, root: str, ready, stop, out) -> None:
 
 
 def test_readers_in_other_processes_never_lose_vectors_to_a_compaction(tmp_path: Path) -> None:
-    """Each round puts a doc with its vectors (one commit), deletes the previous one, and compacts.
-    embed_missing remaps every doc to the store's current epoch, so each compaction also deletes
-    the previous move map. Readers pin index snapshots throughout; none may see a doc lose its
-    vectors, whether its rows were moved (map deleted) or dropped (the doc deleted since)."""
     db = tmp_path / "app.db"
     store = VectorStore(tmp_path / "vectors", StubEmbedder())
     conn = sqlite3.connect(db)

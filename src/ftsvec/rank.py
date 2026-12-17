@@ -13,13 +13,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-RECALL = 40  # narrow: keyword docs that bound the vector search
-LAMBDA = 0.7  # narrow: MMR relevance weight (lambda=1 cost 0.034-0.042 composite)
-POOL = 300  # rrf: depth of each ranked list
-K_KW = 20  # rrf: keyword-list damping
-K_VEC = 20  # rrf: vector-list damping
-W_KW = 1.0  # rrf: keyword-list weight
-OR_BELOW = 10  # keyword: fall back to OR when AND finds fewer docs
+RECALL = 40
+LAMBDA = 0.7
+POOL = 300
+K_KW = 20
+K_VEC = 20
+W_KW = 1.0
+OR_BELOW = 10
 
 
 def _top_k(scores: np.ndarray, limit: int) -> np.ndarray:
@@ -46,12 +46,8 @@ def _top_k(scores: np.ndarray, limit: int) -> np.ndarray:
     partitioned = np.argpartition(-scores, k)[:k]
     kth = scores[partitioned].min()
     if kth == float("-inf"):
-        # Fewer than k unmasked rows: keep every one of them, canonically.
         pool = np.flatnonzero(scores > float("-inf"))
     else:
-        # Rows above the boundary (all must be kept) plus the whole tie group at
-        # it, in ascending row order; the stable sort then decides only within the
-        # group.
         pool = np.concatenate([np.flatnonzero(scores > kth), np.flatnonzero(scores == kth)])
         pool.sort()
     return pool[np.argsort(-scores[pool], kind="stable")][:k]
@@ -87,7 +83,7 @@ def mmr(
     out: list[tuple[int, float]] = []
     order: list[int] = []
     while len(out) < want:
-        if len(order) >= want:  # past the horizon: new docs only
+        if len(order) >= want:
             remaining &= ~taken[doc_of]
         if not remaining.any():
             break
@@ -102,7 +98,7 @@ def mmr(
         order.append(best)
         if len(order) < want:
             np.maximum(penalty, vectors @ vectors[best], out=penalty)
-        else:  # the pool is mostly spent: update only what can still be chosen
+        else:
             alive = np.flatnonzero(remaining & ~taken[doc_of])
             penalty[alive] = np.maximum(penalty[alive], vectors[alive] @ vectors[best])
     return out, order

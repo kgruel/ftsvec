@@ -36,7 +36,9 @@ SIFTD_SRC=~/code/siftd FROZEN=/path/to/frozen ./dev parity
 | `test_search_latency` | Best-of-three search latency on the frozen index, next to siftd's own. |
 | `test_deleting_a_doc_does_not_scan_and_snippets_survive` | Note 05 §7. No statement in a per-doc delete scans an index table. Snippets still work after 100 deletes. The latency is compared with siftd's shape, an FTS5 table with an UNINDEXED conversation column. |
 | `test_chunker_change_keeps_vectors` | Note 05 §7. Re-chunking 100 docs embeds only the new texts. Unchanged texts keep their vectors. |
-| `test_frozen_is_untouched` | Run last. `FROZEN/data` holds the same files, with the same sizes and mtimes, as before the lane. |
+
+The `lane` fixture's teardown also checks that `FROZEN/data` holds the same
+files, with the same sizes and mtimes, as before the lane.
 
 There is no model and no network, so the queries come from the corpus itself:
 

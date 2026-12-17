@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# Development harness for ftsvec.
-# Usage: ./dev <command> [args]
-#
-#   setup    create .venv with Python 3.12 and the dev dependencies (uv sync)
-#   lint     ty check + ruff check (with autofix) + ruff format
-#   test     the default suite (no parity lane, no network); extra args go to pytest
-#   check    lint without fixing, then the default suite (plus specs/ if spock is installed)
-#   spec     run formal protocol models in specs/ via spock test
-#   parity   the parity lane against a siftd checkout on the frozen snapshot;
-#            needs SIFTD_SRC and FROZEN; builds siftd into .parity-venv
-#            (offline, not editable) unless SIFTD_PYTHON is set
-#            (see tests/parity/README.md)
+usage() {
+    cat <<'EOF'
+Development harness for ftsvec.
+Usage: ./dev <command> [args]
+
+  setup    create .venv with Python 3.12 and the dev dependencies (uv sync)
+  lint     ty check + ruff check (with autofix) + ruff format
+  test     the default suite (no parity lane, no network); extra args go to pytest
+  check    lint without fixing, then the default suite (plus specs/ if spock is installed)
+  spec     run formal protocol models in specs/ via spock test
+  parity   the parity lane against a siftd checkout on the frozen snapshot;
+           needs SIFTD_SRC and FROZEN; builds siftd into .parity-venv
+           (offline, not editable) unless SIFTD_PYTHON is set
+EOF
+}
+
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -51,7 +55,6 @@ case "$cmd" in
             venv="${PARITY_VENV:-.parity-venv}"
             if [[ ! -x "$venv/bin/python" ]]; then
                 uv venv --quiet --python "$PY" "$venv"
-                # A wheel built from the checkout: the checkout is only read.
                 uv pip install --quiet --offline --python "$venv/bin/python" "$SIFTD_SRC"
             fi
             SIFTD_PYTHON="$(cd "$venv" && pwd)/bin/python"
@@ -60,7 +63,7 @@ case "$cmd" in
         run pytest -q -p no:xdist tests/parity "$@"
         ;;
     help|--help|-h)
-        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+        usage
         ;;
     *)
         echo "Unknown command: $cmd (try ./dev help)" >&2
