@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import sqlite3
 import struct
 import tempfile
@@ -505,3 +506,35 @@ def test_a_store_write_makes_the_directories_it_created_durable(depth: int, writ
             assert [p for kind, p in events if kind == "fsync"] == []
     finally:
         store_mod._fsync_dir, store_mod.sqlite3 = real_fsync, real_sqlite3
+
+
+def _tree(base: Path) -> list[tuple[str, bool]]:
+    return sorted((p.relative_to(base).as_posix(), p.is_dir()) for p in base.rglob("*"))
+
+
+@pytest.mark.xfail(strict=True, reason="a file at the store directory passes as created")
+@S
+@given(depth=st.integers(1, 4), dirs=st.integers(0, 4), file_next=st.booleans())
+def test_make_dirs_fails_and_creates_as_mkdir_p_does(depth: int, dirs: int, file_next: bool) -> None:
+    """``_make_dirs`` is ``mkdir -p`` plus fsyncs: on any layout of directories, then a file or
+    nothing, along the path, it raises what ``os.makedirs(path, exist_ok=True)`` raises (a file in
+    the way included) and leaves the same tree."""
+    dirs = min(dirs, depth)
+    outcomes = []
+    with tempfile.TemporaryDirectory() as d:
+        for twin in ("ours", "makedirs"):
+            base = Path(d) / twin
+            parts = [base.joinpath(*[f"p{i}" for i in range(n + 1)]) for n in range(depth)]
+            base.mkdir()
+            for part in parts[:dirs]:
+                part.mkdir()
+            if file_next and dirs < depth:
+                parts[dirs].write_text("not a directory")
+            make = store_mod._make_dirs if twin == "ours" else lambda p: os.makedirs(p, exist_ok=True)
+            try:
+                make(parts[-1])
+                raised = None
+            except OSError as exc:
+                raised = type(exc)
+            outcomes.append((raised, _tree(base)))
+    assert outcomes[0] == outcomes[1]
