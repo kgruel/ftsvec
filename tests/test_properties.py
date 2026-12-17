@@ -512,7 +512,6 @@ def _tree(base: Path) -> list[tuple[str, bool]]:
     return sorted((p.relative_to(base).as_posix(), p.is_dir()) for p in base.rglob("*"))
 
 
-@pytest.mark.xfail(strict=True, reason="a file at the store directory passes as created")
 @S
 @given(depth=st.integers(1, 4), dirs=st.integers(0, 4), file_next=st.booleans())
 def test_make_dirs_fails_and_creates_as_mkdir_p_does(depth: int, dirs: int, file_next: bool) -> None:

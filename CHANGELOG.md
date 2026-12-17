@@ -76,6 +76,9 @@
 - A store's first write fsyncs every directory it creates and the parent of the
   topmost one, so a power loss cannot drop the new space directory's entry
   while `space.sqlite` holds a committed row count.
+  A regular file at the space directory still raises `FileExistsError`, as
+  `mkdir -p` does, rather than passing for a directory until `sqlite3.connect`
+  fails.
 - `embed_missing` bumps `generation` once per call that maps docs, at the first
   batch that does, rather than once per 256-doc batch: a remap after a
   compaction moved it 157 times at N=40k, invalidating generation-keyed caches
