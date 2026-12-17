@@ -7,6 +7,7 @@ guide that does not run is a reviewed exception, never a default.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -73,13 +74,18 @@ _LOCAL_PATH = re.compile(r"/home/|/Users/|/scratchpad\b|\bscratchpad/")
 
 def _markdown_files(root: Path) -> list[str]:
     """The Markdown files under ``root`` that git would track (tracked, or new and not ignored), as
-    root-relative POSIX paths."""
-    git = ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"]
-    out = subprocess.run(git, cwd=root, capture_output=True, text=True, check=True).stdout
-    return sorted(name for name in out.splitlines() if (root / name).is_file())
+    root-relative POSIX paths. Outside a git checkout (an unpacked sdist, or a sandbox that hides
+    the worktree's git directory), every ``.md`` not under a dot-directory."""
+    git = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.md"]
+    listed = subprocess.run(git, cwd=root, capture_output=True)
+    if listed.returncode == 0:
+        names = [os.fsdecode(name) for name in listed.stdout.split(b"\0") if name]
+    else:
+        names = [p.relative_to(root).as_posix() for p in root.rglob("*.md")]
+        names = [name for name in names if not any(part.startswith(".") for part in name.split("/"))]
+    return sorted(name for name in names if (root / name).is_file())
 
 
-@pytest.mark.xfail(strict=True, reason="git ls-files with check=True raises outside a git checkout")
 def test_markdown_files_outside_a_git_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unpacked sdist, or a worktree whose git directory the sandbox hides, still has its Markdown checked."""
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
@@ -89,7 +95,6 @@ def test_markdown_files_outside_a_git_checkout(tmp_path: Path, monkeypatch: pyte
     assert _markdown_files(tmp_path) == ["README.md", "docs/caf\u00e9.md"]
 
 
-@pytest.mark.xfail(strict=True, reason="git octal-quotes a non-ASCII path unless asked for -z")
 def test_markdown_files_names_a_non_ascii_path_as_it_is(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     for name in ("README.md", "docs/caf\u00e9.md", "ignored.md"):
