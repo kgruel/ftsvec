@@ -70,14 +70,14 @@ def adopt(siftd_db: Path, embed_db: Path, index_db: Path, store_root: Path) -> A
         rowids.append(rowid)
         ids.append(cid)
     econ.close()
-    matrix = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(len(blobs), int(meta["dimension"]))
+    unnormalized = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(len(blobs), int(meta["dimension"]))
     for i in range(0, len(texts), 4096):
-        store.add(texts[i : i + 4096], matrix[i : i + 4096])
+        store.add(texts[i : i + 4096], unnormalized[i : i + 4096])
     keys = [chunk_key(t) for t in texts]
     first: dict[bytes, int] = {}
     reassigned: dict[str, str] = {}
     for i, key in enumerate(keys):
-        if first.setdefault(key, i) != i and not np.array_equal(matrix[first[key]], matrix[i]):
+        if first.setdefault(key, i) != i and not np.array_equal(unnormalized[first[key]], unnormalized[i]):
             reassigned[ids[i]] = ids[first[key]]
     sidecar_rows_checked = _check_sidecar(embed_db, store, keys, rowids, ids, reassigned)
 
@@ -106,7 +106,7 @@ def adopt(siftd_db: Path, embed_db: Path, index_db: Path, store_root: Path) -> A
         embedder=embedder,
         coverage=coverage,
         chunk_at=chunk_at,
-        vectors=dict(zip(ids, matrix, strict=True)),
+        vectors=dict(zip(ids, unnormalized, strict=True)),
         covers=covers,
         unit_of=unit_of,
         reassigned=reassigned,

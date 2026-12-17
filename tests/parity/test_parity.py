@@ -219,6 +219,10 @@ def _query_vector(raw: np.ndarray) -> np.ndarray:
     return raw / np.linalg.norm(raw)
 
 
+def _unit_rows(block: np.ndarray) -> np.ndarray:
+    return block / np.where((n := np.linalg.norm(block, axis=1, keepdims=True)) == 0, 1, n)
+
+
 @dataclass
 class Verdict:
     kind: str
@@ -240,9 +244,9 @@ class Judge:
         self.names = dict(self.conn.execute("SELECT ord, doc FROM searchidx_docs"))
 
     def _siftd_mmr_vectors(self, chunk_ids: Sequence[str]) -> np.ndarray:
-        raw = np.stack([self.a.vectors[c] for c in chunk_ids])
-        rows = raw / np.where((n := np.linalg.norm(raw, axis=1, keepdims=True)) == 0, 1, n)
-        return rows / np.where((m := np.linalg.norm(rows, axis=1, keepdims=True)) == 0, 1, m)
+        as_siftd_loads_them = _unit_rows(np.stack([self.a.vectors[c] for c in chunk_ids]))
+        renormalized_as_siftd_mmr_does = _unit_rows(as_siftd_loads_them)
+        return renormalized_as_siftd_mmr_does
 
     def _first_n_selections(self, scores, vectors, docs, n: int, replay: Sequence[int] = ()) -> Ranked:
         picks, order = mmr(np.asarray(scores, np.float32), vectors, np.asarray(docs), n, replay=replay)
