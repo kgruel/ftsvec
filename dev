@@ -7,7 +7,7 @@ Usage: ./dev <command> [args]
   setup    create .venv with Python 3.12 and the dev dependencies (uv sync)
   lint     ty check + ruff check (with autofix) + ruff format
   test     the default suite (no parity lane, no network); extra args go to pytest
-  check    lint without fixing, then the default suite (plus specs/ if spock is installed)
+  check    lint without edits, the default suite, then specs/ (the gate; CI runs exactly this)
   spec     run formal protocol models in specs/ via spock test
   parity   the parity lane against a siftd checkout on the frozen snapshot;
            needs SIFTD_SRC and FROZEN; builds siftd into .parity-venv
@@ -17,9 +17,51 @@ EOF
 
 set -euo pipefail
 cd "$(dirname "$0")"
+PROJECT_ROOT="$(pwd)"
 
-PY=3.12
-run() { uv run --python "$PY" "$@"; }
+if [ -t 1 ]; then
+    RED=$'\033[0;31m'
+    GREEN=$'\033[0;32m'
+    YELLOW=$'\033[0;33m'
+    NC=$'\033[0m'
+else
+    RED='' GREEN='' YELLOW='' NC=''
+fi
+
+step() { echo -n "$1... "; }
+ok() { echo -e "${GREEN}ok${NC}"; }
+fail() { echo -e "${RED}failed${NC}"; }
+
+# CI sets UV_PYTHON to the matrix cell's Python (setup-uv's python-version). Locally it is unset,
+# so 3.12 runs. No --no-sync: a fresh CI checkout has no environment until uv run makes one.
+PY="${UV_PYTHON:-3.12}"
+run_uv() {
+    uv run --python "$PY" "$@"
+}
+
+# The spock that CI installs. tests/test_workflows.py checks ci.yml pins the same version.
+SPOCK_VERSION=0.13.0
+
+# Run the models in specs/, or say plainly that they did not run. Under CI (CI is set) a missing
+# spock fails the check: CI installs spock, so a skip there would hide a broken install.
+check_specs() {
+    compgen -G "$PROJECT_ROOT/specs/*.spock" > /dev/null || return 0
+    if ! command -v spock > /dev/null 2>&1; then
+        if [ -n "${CI:-}" ]; then
+            echo -e "${RED}specs: spock not installed, and CI must run them${NC}"
+            exit 1
+        fi
+        echo -e "${YELLOW}specs: skipped, spock not installed${NC} (cargo install spock-cli --version $SPOCK_VERSION --locked)"
+        return 0
+    fi
+    local found
+    found="$(spock --version 2>/dev/null | awk '{print $2}')"
+    if [ "$found" != "$SPOCK_VERSION" ]; then
+        echo -e "${YELLOW}specs: spock $found here, CI runs $SPOCK_VERSION${NC}"
+    fi
+    step "Specs"
+    spock test "$PROJECT_ROOT/specs/" > /dev/null 2>&1 && ok || { fail; spock test "$PROJECT_ROOT/specs/"; exit 1; }
+}
 
 cmd="${1:-help}"
 shift || true
@@ -29,23 +71,26 @@ case "$cmd" in
         uv sync --python "$PY" "$@"
         ;;
     lint)
-        run ty check src/ examples/
-        run ruff check --fix src/ tests/ examples/
-        run ruff format src/ tests/ examples/
+        run_uv ty check src/ examples/
+        run_uv ruff check --fix src/ tests/ examples/
+        run_uv ruff format src/ tests/ examples/
         ;;
     test)
-        run pytest -q -n 4 "$@"
+        run_uv pytest -q -n 4 "$@"
         ;;
     check)
-        run ty check src/ examples/
-        run ruff check src/ tests/ examples/
-        run ruff format --check src/ tests/ examples/
-        run pytest -q -n 4 "$@"
-        if command -v spock >/dev/null 2>&1; then
-            spock test specs/
-        fi
+        run_uv ty check src/ examples/
+        run_uv ruff check src/ tests/ examples/
+        run_uv ruff format --check src/ tests/ examples/
+        run_uv pytest -q -n 4 "$@"
+        check_specs
+        echo -e "\n${GREEN}All checks passed${NC}"
         ;;
     spec)
+        if ! command -v spock > /dev/null 2>&1; then
+            echo "spock not installed: cargo install spock-cli --version $SPOCK_VERSION --locked" >&2
+            exit 1
+        fi
         spock test specs/ "$@"
         ;;
     parity)
@@ -60,7 +105,7 @@ case "$cmd" in
             SIFTD_PYTHON="$(cd "$venv" && pwd)/bin/python"
             export SIFTD_PYTHON
         fi
-        run pytest -q -p no:xdist tests/parity "$@"
+        run_uv pytest -q -p no:xdist tests/parity "$@"
         ;;
     help|--help|-h)
         usage

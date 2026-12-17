@@ -7,11 +7,28 @@ on:
   workflow_dispatch:
 
 jobs:
+  # skip-existing below would turn a tag pushed without a version bump into a green run that uploads
+  # nothing, and workflow_dispatch can start from any branch or tag. Only the tag v<project.version>
+  # passes, so nothing else is tested, built or uploaded.
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag names the project version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "${GITHUB_REF:-}" != "refs/tags/v${version}" ]; then
+            echo "::error::ref '${GITHUB_REF:-}' is not refs/tags/v${version}, the tag for the version in pyproject.toml"
+            exit 1
+          fi
+
   ci:
+    needs: guard
     uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: ci
+    needs: [guard, ci]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -21,23 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # skip-existing below would turn a tag pushed without a version bump into a green
-      # run that builds the old version and uploads nothing. A manual run passes only on
-      # that tag too: a branch named like it is not a release.
-      - name: Check the tag names the project version
-        run: |
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ] || [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-            echo "::error::${GITHUB_REF_TYPE} ${GITHUB_REF_NAME} is not the tag v${version}, the version in pyproject.toml"
-            exit 1
-          fi
-
       - uses: astral-sh/setup-uv@v7
         with:
           version: "latest"
-
-      - name: Install Python 3.12
-        run: uv python install 3.12
+          python-version: "3.12"
 
       - name: Build distributions
         run: uv build
