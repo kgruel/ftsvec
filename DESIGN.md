@@ -1,8 +1,8 @@
-# ftsvec Design
+# ftsvec design
 
 `ftsvec` separates disposable search state from durable embedding state. The
 keyword index and per-document vector pointers live in six tables inside the
-caller's SQLite database; vectors live separately in a content-addressed store
+caller's SQLite database. Vectors live separately in a content-addressed store
 keyed by embedder identity and chunk text hash.
 
 On-disk formats are decoupled from the package name: index tables use the
@@ -24,8 +24,9 @@ words, and every string it returns is accepted by FTS5.
 Terms are ANDed. Narrow and keyword-only search fall back to OR only when AND
 finds fewer than 10 documents across the whole index. Neither `scope` nor `n`
 enters that decision, so tightening a scope never widens AND into OR, and
-changing `n` never changes a keyword-only search's leading hits. A small test
-corpus therefore searches by OR. `matches` stays strict.
+changing `n` never changes a keyword-only search's leading hits. On a test
+corpus of a few documents, every multi-word keyword search therefore runs as
+OR. `matches` stays strict.
 
 A hybrid RRF search's keyword list is AND-only and never sets `or_fallback`.
 A keyword-only search, or a degraded RRF search, runs the OR fallback whatever
@@ -45,7 +46,7 @@ Ranking constants are fixed, not search parameters:
 
 ### `narrow`
 
-Keyword recall bounds the vector search to `max(40, n)` documents; if no
+Keyword recall bounds the vector search to `max(40, n)` documents. If no
 document in scope matches by keyword, vector search runs over the whole scope.
 The vector candidate pool starts at `3n` chunks (ordered canonically by
 `(-cosine, doc, chunk ord)`) and is reranked with greedy MMR until `n` distinct
@@ -60,7 +61,7 @@ never rise even across deepening boundaries. Recalled documents without vectors
 follow the vector picks with negative scores (`-1 - i`).
 
 To keep `Hit.anchor in Hit.anchors`, a narrow hit pairs the chosen chunk
-with the best matching keyword unit whose anchor that chunk covers; if none of
+with the best matching keyword unit whose anchor that chunk covers. If none of
 the chunk's anchors matched by keyword, the hit shows the chunk's own text with
 no snippet marks.
 
@@ -73,7 +74,7 @@ until the fused list holds `n` documents or both lists are exhausted. Unlike
 already in a shallower result may reorder as deeper ranks contribute.
 
 Each keyword unit lends its rank to every chunk of its document whose `anchors`
-contain the unit's anchor; a keyword unit covered by no chunk enters on its own
+contain the unit's anchor. A keyword unit covered by no chunk enters on its own
 (one entrant per `(doc, anchor)`). Fused score is
 `1 / (20 + vector_rank) + 1 / (20 + keyword_rank)`, omitting absent terms.
 Ties break on `(doc id, is_uncovered_entrant, chunk ord or unit id)`, and only
@@ -106,24 +107,24 @@ each document's top item is emitted.
 ### The index (`searchidx_*`)
 
 Six tables and two triggers inside the caller's SQLite database. The index is
-disposable: schema version changes do not migrate; callers `drop(conn)` and
+disposable. Schema version changes do not migrate. Callers `drop(conn)` and
 rebuild from application data.
 
-- `searchidx_meta(key, value)` — `schema` (`"1"`), `generation` (write counter
+- `searchidx_meta(key, value)`: `schema` (`"1"`), `generation` (write counter
   bumped by changed puts, deletes, and `embed_missing` calls that map docs),
   and `holder` (a random 128-bit hex id naming this index to vector stores).
-- `searchidx_docs(ord, doc)` — one row per document. `doc` is the caller's
-  opaque id; `ord` is an internal integer whose order nothing depends on.
-- `searchidx_units(id, doc, anchor, text)` — keyword-indexed pieces, indexed on
+- `searchidx_docs(ord, doc)`: one row per document. `doc` is the caller's
+  opaque id. `ord` is an internal integer whose order nothing depends on.
+- `searchidx_units(id, doc, anchor, text)`: keyword-indexed pieces, indexed on
   `doc`. Multiple units of one document may share an anchor.
-- `searchidx_fts` — external-content FTS5 virtual table over
+- `searchidx_fts`: external-content FTS5 virtual table over
   `searchidx_units.text`, tokenizer `porter unicode61 remove_diacritics 2`,
   kept in sync by `AFTER INSERT` and `AFTER DELETE` triggers. Text is stored
   once and `snippet()` operates directly on it.
-- `searchidx_chunks(doc, ord, kind, sha, anchors, text)` (`WITHOUT ROWID`) —
-  embedded pieces. `sha` is the 32-byte store key of `text`; `anchors` is a
+- `searchidx_chunks(doc, ord, kind, sha, anchors, text)` (`WITHOUT ROWID`):
+  embedded pieces. `sha` is the 32-byte store key of `text`. `anchors` is a
   JSON list of unit anchors.
-- `searchidx_vrows(doc, space, epoch, rows)` (`WITHOUT ROWID`) — per-doc,
+- `searchidx_vrows(doc, space, epoch, rows)` (`WITHOUT ROWID`): per-doc,
   per-space vector row numbers as packed little-endian `int32` in chunk order,
   tagged with the store `epoch` they were read at. A document receives a row
   here only when every one of its chunks has a vector.
@@ -181,10 +182,12 @@ any passed index, increments `epoch`, and commits. After `COMMIT`, it unlinks
 only `vectors.<k>.f32` files with `k <= old_epoch`, so a second process that
 compacted later never loses its live vector file.
 
-`compact()` reads what each index connection has committed (or holds in its own
-transaction): run compaction when no other writer holds an uncommitted index
-transaction putting new documents, or uncommitted texts may lose their vectors
-and be re-embedded later.
+`compact()` reads what each index connection has committed, plus what it holds
+in its own open transaction. Run compaction when no other writer holds an
+uncommitted index transaction putting new documents, or uncommitted texts may
+lose their vectors and be re-embedded later. Commit your own index writes
+first: a rollback after `compact` can bring back a text whose vector it
+dropped, and that text is embedded again.
 
 ### Single-snapshot reads across both databases
 
@@ -209,7 +212,7 @@ Readers in other processes may run concurrently with writers and compactors:
   a reader that began its own transaction restarts on fresh snapshots (up to 5
   attempts), raising `CompactionContention` if compactions keep overtaking it.
 - A read running inside the caller's open transaction keeps the caller's
-  snapshot and cannot restart; any document whose vectors were dropped counts
+  snapshot and cannot restart. Any document whose vectors were dropped counts
   as unvectored (the same as an index whose holder was forgotten before a
   compaction).
 
@@ -234,12 +237,13 @@ Each of these is a consequence of a rule above. The guide and the API reference 
 - **A query with no words is still embedded.** `parse_query` returns `None` and
   the keyword side finds nothing, but with a store the query text is embedded
   and ranked by vector. The guard is the caller's. A zero query vector is not
-  an error: every cosine is 0.
+  an error: every cosine is 0. `add` refuses zero document vectors.
 - **The query is embedded inside the index read transaction.** A cold model load
   or a slow endpoint holds that read transaction. In rollback-journal mode it
   blocks writers' commits (inferred, not reproduced). `search` calls
-  `embed([q], "query")` at most once, but no document promises it (ROADMAP.md
-  NEXT-3).
+  `embed([q], "query")` at most once today, so an embedder can answer from a
+  memo filled before the search. That call shape is not yet a promise
+  (ROADMAP.md NEXT-3).
 - **An `Index` snapshots its meta.** `present` and `holder` are read at
   construction. A handle built before `ensure_schema` reads as empty and its
   writes raise `RuntimeError`. A handle kept across `drop` and `ensure_schema`
@@ -257,13 +261,16 @@ Each of these is a consequence of a rule above. The guide and the API reference 
   `forget`, `compact` and `embed_missing` create the directory and
   `space.sqlite`, so a mistyped root is an empty store, not an error.
 - **Row maps do not name the store that numbered them** (ROADMAP.md NOW-1).
-  They record the space and the epoch. A store root that is emptied or replaced
-  starts again at epoch 0, so nothing is remapped, and one index used with two
-  roots of one identity reads the other root's rows. Until it is fixed,
-  `embed_missing` reports such docs as vectored, `coverage` counts them out,
-  and search reaches them only by keyword.
+  They record the space and the epoch, and `embed_missing` skips every doc
+  whose map is at the store's current epoch. A store root that is emptied or
+  replaced starts again at epoch 0, so nothing is remapped. `embed_missing`
+  then reports those docs as vectored, `coverage` counts them out, and search
+  reaches them only by keyword until the caller drops and rebuilds the index.
+  One index used with two roots of one identity reads the other root's rows:
+  the vectors are wrong and nothing raises.
 - **`generation` can move without a read changing.** The first `embed_missing`
-  after a `compact` remaps docs to the new epoch and bumps once. A rebuilt index
+  after a `compact` remaps docs to the new epoch with no embed calls, and bumps
+  once. A rebuilt index
   restarts `generation` at 0, so a cache kept outside the database keys on
   `(holder, generation)`. Store-side events (a compaction after a holder was
   forgotten, an emptied root) change reads with no bump.
@@ -274,7 +281,8 @@ Each of these is a consequence of a rule above. The guide and the API reference 
   identity mixes vectors silently (ROADMAP.md LATER-10).
 - **Where the store lives.** Keep the root outside any directory the host
   wipes, or it pays for its vectors again. Do not share a store between two
-  machines: `compact` needs every holder, and SQLite files must not be shared.
+  machines: `compact` needs every holder, so neither machine can compact, and
+  SQLite files must not be shared.
 - **`searchidx_*` tables are not an API.** A schema change bumps `SCHEMA` and
   means `drop` and rebuild.
 

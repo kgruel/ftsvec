@@ -41,7 +41,8 @@ assert ix.present and ix.generation == 0 and not conn.in_transaction
 ```
 
 - Open readers with `file:...?mode=ro` URIs. A plain `sqlite3.connect(path)` on a mistyped path
-  creates an empty database, and every search on it returns `[]`.
+  creates an empty database, and every search on it returns `[]`. A `mode=ro` open of a missing
+  file raises instead.
 - Your SQLite needs FTS5 and `json_each`.
 
 ## 2. Plan documents: ids, units, chunks
@@ -62,7 +63,8 @@ def plan(paragraphs: list[str]) -> tuple[list[ftsvec.Unit], list[ftsvec.Chunk]]:
 - **Doc id.** An opaque string that maps back to your row. For composite keys, join the parts
   with a separator that only the last part may contain.
 - **Unit.** The keyword scope. A doc matches by AND only when one unit holds every term, so put
-  the fields a query should AND across into one unit. A unit that is too small loses AND recall.
+  the fields a query should AND across into one unit. A unit that is too small loses AND recall:
+  a ten-word transcript cue is too small, and a 30 to 60 second window of cues works.
 - **Anchor.** Your locator for a unit. Hits return it in `Hit.anchor` and `Hit.anchors`.
 - **Chunk.** The text that gets embedded, with the anchors of the units it covers. Give each
   chunk at least one anchor. `window()` makes chunks of about 256 estimated tokens. Build chunks
@@ -94,6 +96,9 @@ assert ix.embed_missing(store).embedded == 0  # nothing new: no embed calls
 ```
 
 - `embed_missing` embeds only the texts the store lacks, and an interrupted run loses no paid vector.
+- Bound each call with `max_texts`. The row maps go into your transaction, which holds the write
+  lock until you commit, so one unbounded call holds it for the whole backfill. The bounded loop
+  costs no more: 4.73 s against 5.82 s unbounded, measured at N=20k, K=1000.
 - To embed in parallel, make your `Embedder` fan one call out to a pool.
 - Make `identity` name the model, document prefix or input type, and dimensions.
 
@@ -123,6 +128,8 @@ assert degraded
   to order the keyword matches by meaning.
 - Order by `Hit.score` within one list. Threshold on `Hit.cosine`.
 - Raise `EmbedderUnavailable` from your embedder for transient failures. Retry and latch policy is yours.
+- Raise your own exception for failures that retrying will not fix, such as 401 and 403, as
+  `HttpEmbedder.embed` in `examples/stream_archiver_search.py` does. It propagates.
 - Show the `Remainder` to the user.
 
 ## 6. Filter: scope, matches, match_units
@@ -154,7 +161,8 @@ assert dv.ids == sorted(posts) and dv.vectors.shape == (3, 64) and dv.chunks.tol
 cache_key = (ix.holder, ix.generation, store.identity)  # recompute what you derive from dv when this changes
 ```
 
-Use `doc_vectors` to map or cluster a corpus. Key a cache on `(holder, generation)`.
+Use `doc_vectors` to map or cluster a corpus. Key a cache of what you derive on the index's
+`holder` and `generation` and the store's `identity`, as `cache_key` does.
 
 ## 8. Change and remove documents
 
@@ -212,7 +220,7 @@ then compact. Build a new `Index(conn)` after a rebuild.
 
 Each sample runs. The reasons are in [DESIGN.md](../DESIGN.md) "Caveats".
 
-A small index searches by OR, so `matches` is the strict check:
+A small index runs multi-word keyword searches by OR, so `matches` is the strict check:
 
 ```python runnable
 assert ftsvec.matches(ix, "harbour flour") == set()
@@ -226,6 +234,28 @@ assert rem.or_fallback and len(hits) == 3
 narrow, _ = ftsvec.search(ix, "master", n=3, store=store)
 fused, _ = ftsvec.search(ix, "master", n=3, store=store, fusion="rrf")
 assert [h.doc for h in narrow] == ["post/2"] and len(fused) == 3
+```
+
+Growing `n` can reorder a narrow list. Page by growing `n` only on a keyword-only search:
+
+```python runnable
+class Pinned:
+    identity = "example/pinned:v1"
+    table = {"lamp": [1.0, 0.0, 0.0], "lamp a": [0.9, 0.436, 0.0], "lamp c": [0.6, -0.8, 0.0]}
+    table |= {f"lamp b{i}": [0.85, 0.527, 0.0] for i in range(5)}
+
+    def embed(self, texts, role):
+        return np.array([self.table[t] for t in texts], dtype=np.float32)
+
+
+lamps = ftsvec.Index.ensure_schema(sqlite3.connect(":memory:"))
+for text in list(Pinned.table)[1:]:
+    lamps.put(text, [ftsvec.Unit("u", text)], [ftsvec.Chunk(text, ("u",))])
+lamp_store = ftsvec.VectorStore(Path("lamps"), Pinned())
+lamps.embed_missing(lamp_store)
+two = [h.doc for h in ftsvec.search(lamps, "lamp", n=2, store=lamp_store)[0]]
+three = [h.doc for h in ftsvec.search(lamps, "lamp", n=3, store=lamp_store)[0]]
+assert two == ["lamp a", "lamp b0"] and three == ["lamp a", "lamp c", "lamp b0"]
 ```
 
 Vector hits fill `n` at cosine 0, so filter on `Hit.cosine`:
@@ -245,12 +275,46 @@ hits, rem = ftsvec.search(ix, "?!", store=store)
 assert rem.engine == "hybrid" and hits and all(h.via == {"vector"} for h in hits)
 ```
 
-A stale `Index` handle refuses writes. A store root that is emptied under an index is not
-refilled (ROADMAP.md NOW-1). Its assertions flip when that is fixed:
+`search` embeds the query inside its read transaction. To keep a slow embedder out of that
+transaction, embed the query first and let your embedder answer from a memo. The memo relies on
+`search` calling `embed([q], "query")` at most once, which is not yet promised (ROADMAP.md NEXT-3):
 
 ```python runnable
-import shutil
+class Spy(HashEmbedder):
+    seen: list[bool] = []
 
+    def embed(self, texts, role):
+        if role == "query":
+            Spy.seen.append(conn.in_transaction)
+        return super().embed(texts, role)
+
+
+class Primed:
+    """Embeds the query before search() opens a snapshot. search() then reads the memo."""
+
+    def __init__(self, inner):
+        self.inner, self.identity, self.memo = inner, inner.identity, {}
+
+    def prime(self, q):
+        self.memo = {q: self.inner.embed([q], "query")}
+
+    def embed(self, texts, role):
+        if role == "query" and len(texts) == 1 and texts[0] in self.memo:
+            return self.memo[texts[0]]
+        return self.inner.embed(texts, role)
+
+
+ftsvec.search(ix, "harbour", store=ftsvec.VectorStore(Path("vectors"), Spy()))
+assert Spy.seen == [True]
+primed = Primed(Spy())
+primed.prime("harbour")
+ftsvec.search(ix, "harbour", store=ftsvec.VectorStore(Path("vectors"), primed))
+assert Spy.seen == [True, False]
+```
+
+A stale `Index` handle refuses writes. Build a new `Index(conn)` after `ensure_schema`:
+
+```python runnable
 other = sqlite3.connect("other.db")
 early = ftsvec.Index(other)
 ftsvec.Index.ensure_schema(other)
@@ -259,6 +323,13 @@ try:
     raise AssertionError("a stale handle refuses writes")
 except RuntimeError as stale:
     assert "saw no index when it was built" in str(stale)
+```
+
+A store root that is emptied under an index is not refilled (ROADMAP.md NOW-1). The assertions
+of this sample and the next flip when that defect is fixed:
+
+```python runnable
+import shutil
 
 lost = ftsvec.Index.ensure_schema(sqlite3.connect("lost.db"))
 lost.put("d", [ftsvec.Unit("u", "harbour")], [ftsvec.Chunk("harbour", ("u",))])
@@ -271,12 +342,43 @@ assert (cov.vectored, cov.embedded) == (1, 0) and lost.coverage(lost_store).vect
 assert ftsvec.search(lost, "harbour", store=lost_store)[1].reason == "no-vectors"
 ```
 
+One index used with two roots of one identity reads rows that the other root numbered:
+
+```python runnable
+class OneHot:
+    identity = "example/one-hot:v1"
+
+    def embed(self, texts, role):
+        words = ["alpha", "beta", "gamma", "delta"]
+        return np.array([[float(w in t.split()) for w in words] for t in texts], dtype=np.float32)
+
+
+def one_doc_per_text(path, docs):
+    index = ftsvec.Index.ensure_schema(sqlite3.connect(path))
+    for doc, text in docs:
+        index.put(doc, [ftsvec.Unit("u", text)], [ftsvec.Chunk(text, ("u",))])
+    index.conn.commit()
+    return index
+
+
+root_a = ftsvec.VectorStore(Path("store-a"), OneHot())
+root_b = ftsvec.VectorStore(Path("store-b"), OneHot())  # same identity, another root
+one_doc_per_text("b.db", [("b1", "delta"), ("b2", "gamma"), ("b3", "beta")]).embed_missing(root_b)
+mixed = one_doc_per_text("mixed.db", [("alpha", "alpha"), ("beta", "beta"), ("gamma", "gamma")])
+mixed.embed_missing(root_a)
+mixed.conn.commit()
+cov = mixed.embed_missing(root_b)  # same space, same epoch: nothing remapped, nothing embedded
+assert (cov.vectored, cov.embedded) == (3, 0)
+dv = ftsvec.doc_vectors(mixed, root_b)
+assert dv.vectors[dv.ids.index("beta")].tolist() == [0.0, 0.0, 1.0, 0.0]  # root_b's "gamma" row
+```
+
 ## Test your integration
 
 - Stub the embedder with sha256, never `hash()`, which `PYTHONHASHSEED` changes. Count texts per
   call to prove nothing is embedded twice. Raise `EmbedderUnavailable` to test degrading.
-- Replay your host's lifecycle: delete the database and re-ingest, rebuild one partition, roll
-  back after `embed_missing`.
+- Replay your host's lifecycle: delete the database and re-ingest, rebuild one partition, prune
+  one, and roll back after `embed_missing`.
 - Read through `mode=ro` connections, as production readers do.
 - Check each scope builder with `matches(ix, q, scope=s) == matches(ix, q) & s`.
 - Assert order within one list and thresholds on `cosine`, never scores across lists.
@@ -285,6 +387,9 @@ assert ftsvec.search(lost, "harbour", store=lost_store)[1].reason == "no-vectors
 
 ## What ftsvec leaves to you
 
-Embedder clients, retries and rate limits. The index file's paths, staging, swap, WAL mode and
-backups. Raw FTS5 syntax, cursors, totals and date sorts. Similarity floors and recency
-weighting. See [ROADMAP.md](../ROADMAP.md) "Non-goals".
+Your application owns these. [ROADMAP.md](../ROADMAP.md) "Non-goals" says where each one lives.
+
+- Embedder clients, retries and rate limits.
+- The index file's paths, staging, swap, WAL mode and backups.
+- Raw FTS5 syntax, cursors, totals and date sorts.
+- Similarity floors and recency weighting.

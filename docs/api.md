@@ -12,10 +12,13 @@ Rationale and caveats are in [DESIGN.md](../DESIGN.md) "Caveats".
 
 - Nothing here calls `commit()` on your connection.
 - `Index.put`, `Index.delete` and `Index.embed_missing` write inside your transaction and leave it open.
-- `Index.ensure_schema` and `drop` run under a savepoint. With no transaction open they commit as one unit.
+  With Python's default isolation, the first write opens one.
+- `Index.ensure_schema` and `drop` run under a savepoint. Inside your transaction they are part of it.
+  With none open they commit as one unit.
 - `search`, `matches`, `match_units`, `Index.coverage` and `doc_vectors` read one snapshot. They
-  join your open transaction or open and roll back their own. A read that joined cannot restart
-  when a compaction overtakes it (`DESIGN.md` "Single-snapshot reads across both databases").
+  join your open transaction, including the one that `autocommit=False` always holds, or open and
+  roll back their own. A read that joined cannot restart when a compaction overtakes it
+  (`DESIGN.md` "Single-snapshot reads across both databases").
 - `Index(conn)`, `Index.generation` and `Index.hashes` run plain SELECTs and open nothing.
 - Store writes commit on the store's own database at once.
 
@@ -64,9 +67,9 @@ def generation(self) -> int
 A counter read from `searchidx_meta` on every access. `0` when not present. It increments once
 for each of these:
 
-- a `put` that changed units or chunks;
-- a `delete` of an existing doc;
-- an `embed_missing` call that mapped docs. With no transaction open, once per batch that mapped docs.
+- a `put` that changed units or chunks
+- a `delete` of an existing doc
+- an `embed_missing` call that mapped docs, or once per batch that mapped docs when no transaction is open
 
 Equal generations within one index mean no write through it changed a read.
 
@@ -103,7 +106,8 @@ Raises `RuntimeError` when the index is not present.
 def hashes(self) -> set[bytes]
 ```
 
-The distinct 32-byte keys of every chunk in the index. `set()` when not present.
+The distinct 32-byte keys of every chunk in the index. `set()` when not present. `compact` reads it.
+`bool(ix.hashes())` says whether the index holds any chunk, and reads every key to say it.
 
 #### `Index.embed_missing`
 
@@ -114,7 +118,7 @@ def embed_missing(self, store: VectorStore, *, max_texts: int | None = None) -> 
 Gives every doc vectors in `store`'s space, embedding only the texts the store lacks.
 
 1. Registers `self.holder` with the store and commits that on the store. This creates the store if absent.
-2. Selects docs with chunks whose row map is missing or at another epoch, in doc-id order, 256 per batch.
+2. Selects docs with chunks whose row map is missing or at an epoch other than the store's, in doc-id order, 256 per batch.
 3. Embeds the missing texts of each batch, each once, 64 per `embed(texts, "document")` call, up to `max_texts` in total. Each call is followed by `store.add`.
 4. Writes a row map for each doc whose chunks all have vectors, and deletes the map of each doc that lacks one.
 
@@ -124,7 +128,7 @@ they resolve in this store. `Index.coverage` counts those that do.
 Raises:
 
 - `RuntimeError` when the index is not present.
-- `ValueError` for `max_texts < 0`, and from `VectorStore.add`.
+- `ValueError` for `max_texts < 0`, from `VectorStore.add`, and for the store errors under `VectorStore`.
 - Any exception your embedder raises, `EmbedderUnavailable` included.
 
 Vectors added before an exception stay in the store. Row maps written before it are in your open
@@ -180,7 +184,8 @@ Reads open `space.sqlite` with `mode=ro` and create nothing. Writes (`add`, `for
 and the registration in `Index.embed_missing`) create `dir` and `space.sqlite`.
 
 Every access except `holders()` raises `ValueError` when `space.sqlite` names another identity or
-store format, or when the vectors file's header disagrees with its meta.
+store format. A read of vectors also raises it when the vectors file's header disagrees with that
+meta.
 
 #### `VectorStore.add`
 
@@ -244,8 +249,10 @@ Returns at most `n` docs, one hit per doc, and a `Remainder`.
 
 - `scope=None` is every doc. Ids the index lacks are ignored. An empty scope is no doc.
 - `store=None` runs a keyword search.
-- With a store, `q` is embedded once with role `"query"`. Ranking follows `DESIGN.md` "Fusion and Remainder".
 - Index not present: `([], Remainder("keyword", "no-store" if store is None else "no-vectors", 0, False))`.
+- With a store that holds no vectors for this index: a keyword search with reason `"no-vectors"`.
+- With a store and a scope that holds no doc: an empty list, and the query is not embedded.
+- Otherwise, with a store, `q` is embedded once with role `"query"`. Ranking follows `DESIGN.md` "Fusion and Remainder".
 - `EmbedderUnavailable` degrades to keyword search with reason `"embedder-unavailable"`.
 - Keyword `Hit.score` is `|bm25| / (1 + |bm25|)`.
 
@@ -276,7 +283,8 @@ def match_units(index: Index, doc: str, phrase: str) -> list[str]
 ```
 
 The anchors of `doc`'s units that match `phrase` as one FTS5 phrase, in put order, each once.
-Matching goes through the tokenizer, so "the harbour" matches "the harbours". Returns `[]` when
+The phrase is its words in order. Quotes and `*` are separators, not syntax. Matching goes through
+the tokenizer, so "the harbour" matches "the harbours". Returns `[]` when
 `phrase` has no words, the index is not present, or `doc` is unknown or has no units.
 
 ### `parse_query`
@@ -302,8 +310,9 @@ def doc_vectors(
 ) -> DocVectors
 ```
 
-Each doc's unit-norm float32 mean of its vectored chunks of `kinds`. A doc with none of those
-kinds, or `kinds=None`, uses all its vectored chunks. `docs` restricts the result. Docs whose
+Each doc's mean vector: the float64 sum of its vectored chunks of `kinds`, L2-normalized, as
+float32. A zero sum stays zero. A doc with none of those kinds, or `kinds=None`, uses all its
+vectored chunks. `docs` restricts the result, and ids the index lacks are ignored. Docs whose
 vectors do not resolve in `store` are absent. With the index not present or the store empty, the
 result has shape `(0, 0)`. With no doc left after filtering, `(0, dim)`.
 
@@ -319,7 +328,7 @@ class DocVectors(NamedTuple):
 ```
 
 `ids` is sorted. `vectors` is float32 of shape `(len(ids), dim)`. `chunks` is int64: each doc's
-count of vectored chunks of every kind.
+count of vectored chunks of every kind. When empty, `ids == []` and `chunks.shape == (0,)`.
 
 ## Chunking
 
@@ -331,9 +340,10 @@ def window(units: Sequence[Unit], *, target: int = 256, max: int = 384, overlap:
 
 Groups units into chunks of about `target` estimated tokens (`ceil(len(text) / 4)`), joined with
 a blank line. A unit over `max` is split at sentence, then word, boundaries, with up to `overlap`
-tokens carried over. `max` does not bound a result: overlap can make a piece longer (399 at the
-defaults). Each chunk's anchors are its units' anchors in order, each once, and its `kind` is
-`""`. Empty units are skipped. `put` accepts any chunks, so `window` is optional.
+tokens carried over. Each piece names that unit's anchor. `max` does not bound a result: overlap
+can make a piece longer (399 estimated tokens at the defaults). Each chunk's anchors are its units'
+anchors in order, each once, and its `kind` is `""`. Empty and whitespace-only units are skipped.
+`put` accepts any chunks, so `window` is optional.
 
 ## Value types
 
@@ -361,15 +371,15 @@ defaults). Each chunk's anchors are its units' anchors in order, each once, and 
 | `docs` | `int` | Docs in the index |
 | `vectored` | `int` | From `embed_missing`: docs with a row map. From `coverage`: docs whose vectors resolve |
 | `embedded` | `int` | Texts this `embed_missing` call embedded. `0` from `coverage` |
-| `reused` | `int` | Distinct texts this call found already stored, earlier batches' embeds included. `0` from `coverage` |
+| `reused` | `int` | Distinct texts this call found already stored, earlier batches' embeds included, so `embedded + reused` can exceed the distinct texts read. `0` from `coverage` |
 
 ### `Hit`
 
 | Field | Type | Meaning |
 |---|---|---|
 | `doc` | `str` | The doc id |
-| `score` | `float` | Orders this list only. RRF: a fused rank below 0.1. Narrow: the MMR score at selection, or `-1 - i` for recalled docs without vectors. Keyword-only: `|bm25| / (1 + |bm25|)` |
-| `anchor` | `str` | One of `anchors` when the hit's chunk has an anchor. `""` otherwise |
+| `score` | `float` | Orders this list only. RRF: a fused rank below 0.1. Narrow: the MMR score at selection, capped at the previous hit's, or `-1 - i` for recalled docs without vectors. Keyword-only: `|bm25| / (1 + |bm25|)` |
+| `anchor` | `str` | With a chunk: the anchor of the best matching keyword unit the chunk covers, else the chunk's first anchor, so it is one of `anchors`. A chunk put with `anchors=()` gives `""` (ROADMAP.md NOW-6). With no chunk: the keyword unit's anchor |
 | `anchors` | `tuple[str, ...]` | The hit chunk's anchors. `(anchor,)` for a hit with no chunk |
 | `kind` | `str` | The hit chunk's kind. `""` with no chunk |
 | `text` | `str` | A 64-token snippet of the matched unit, else the chunk's text |
@@ -394,9 +404,11 @@ class Embedder(Protocol):
     def embed(self, texts: Sequence[str], role: Role) -> np.ndarray: ...
 ```
 
-What you supply. It is not `runtime_checkable`.
+What you supply. It is not `runtime_checkable`: any object with these members works.
 
 - `identity` names everything that changes a document vector: model, document prefix or input type, dimensions.
+  Two embedders with one identity must produce interchangeable document vectors. The query prefix
+  is not part of it.
 - `embed` returns a `(len(texts), dim)` array convertible to float32. `embed_missing` calls it with at most 64 texts, `search` with one.
 - Raise `EmbedderUnavailable` for a transient failure. Any other exception propagates.
 
@@ -416,7 +428,8 @@ What you supply. It is not `runtime_checkable`.
 class EmbedderUnavailable(Exception)
 ```
 
-A transient embedding failure: network, 429, 5xx, weights absent. `search` degrades on it.
+A transient embedding failure: network, 429, 5xx, weights absent. It is the only exception that
+`search` degrades on.
 `Index.embed_missing` lets it propagate.
 
 ### `CompactionContention`
@@ -425,5 +438,7 @@ A transient embedding failure: network, 429, 5xx, weights absent. `search` degra
 class CompactionContention(Exception)
 ```
 
-Compactions kept overtaking a read: 3 attempts for a moved vectors file, 5 for dropped vectors.
+Compactions kept overtaking a read. A store read raises it after 3 attempts that each found the
+vectors file moved. A read that began its own transaction raises it after 5 attempts that each
+found vectors of its index snapshot dropped.
 Raised from `search`, `doc_vectors` and `Index.coverage`.

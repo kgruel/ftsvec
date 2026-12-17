@@ -197,7 +197,7 @@ def test_public_surface() -> None:
 
 
 def test_public_methods() -> None:
-    """The classes' public names are the README's; the library's own read helpers are private."""
+    """The classes' public names are those docs/api.md documents; the library's own read helpers are private."""
 
     def public(cls: type) -> set[str]:
         return {name for name in vars(cls) if not name.startswith("_")}

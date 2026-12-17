@@ -1,8 +1,8 @@
 """Public claims checked against the code: each test pairs a documented claim with a property
 that exercises it, so a docstring cannot promise what the code does not keep.
 
-ROADMAP.md NOW-3, NOW-5 and NOW-6, and what the docs say of a handle kept across a rebuild and of
-``Coverage.reused``.
+The scope of ``or_fallback``, the stale-handle error, ROADMAP.md NOW-6, and what the docs say of a
+handle kept across a rebuild and of ``Coverage.reused``.
 """
 
 from __future__ import annotations
@@ -130,7 +130,7 @@ def test_a_hit_anchor_is_one_of_its_anchors_when_the_chunk_has_one(
 
 
 def test_a_handle_kept_across_a_rebuild_writes_and_names_the_old_holder(tmp_path: Path) -> None:
-    """What the guide says of a handle kept across ``drop`` and ``ensure_schema``."""
+    """What DESIGN.md "Caveats" says of a handle kept across ``drop`` and ``ensure_schema``."""
     conn = sqlite3.connect(":memory:")
     kept = Index.ensure_schema(conn)
     ftsvec.drop(conn)
