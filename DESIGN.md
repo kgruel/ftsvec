@@ -22,12 +22,14 @@ as syntax. `parse_query(q)` never raises, returns `None` when `q` contains no
 words, and every string it returns is accepted by FTS5.
 
 Terms are ANDed. Narrow and keyword-only search fall back to OR only when AND
-finds fewer than 10 documents across the whole index; neither `scope` nor `n`
-enters that decision, so tightening a scope never widens AND into OR and
-changing `n` never changes a keyword-only search's leading hits. (A narrow
-search's leading hits can change with `n`: its vector pool is `3n` chunks deep.)
-A hybrid RRF search's keyword list is AND-only and never triggers `or_fallback`; a
-keyword-only search runs the OR fallback whatever `fusion` says.
+finds fewer than 10 documents across the whole index. Neither `scope` nor `n`
+enters that decision, so tightening a scope never widens AND into OR, and
+changing `n` never changes a keyword-only search's leading hits. A small test
+corpus therefore searches by OR. `matches` stays strict.
+
+A hybrid RRF search's keyword list is AND-only and never sets `or_fallback`.
+A keyword-only search, or a degraded RRF search, runs the OR fallback whatever
+`fusion` says.
 
 ## Fusion and Remainder
 
@@ -79,8 +81,8 @@ each document's top item is emitted.
 
 ### `Hit` and `Remainder`
 
-- `Hit.score` orders its single list (monotone non-increasing) and is not
-  comparable across lists or fusions.
+- `Hit.score` orders its single list (non-increasing) and is not comparable
+  across lists or fusions. Order by it within one list only.
 - `Hit.cosine` is the hit chunk's cosine to the query whenever `"vector"` is in
   `Hit.via`, else `None`. It is list-independent and suitable for similarity
   thresholds.
@@ -95,8 +97,8 @@ each document's top item is emitted.
     in-scope docs when `engine == "keyword"`).
   - `or_fallback`: whether keyword search ran in OR mode.
 - When `scope` resolves to zero documents in a populated store, `search()`
-  returns an empty list without calling `embedder.embed()` for the query.
-- Only `EmbedderUnavailable` degrades hybrid search to keyword search; every
+  returns an empty list without embedding the query.
+- Only `EmbedderUnavailable` degrades hybrid search to keyword search. Every
   other exception propagates.
 
 ## On-disk formats
@@ -214,6 +216,68 @@ Readers in other processes may run concurrently with writers and compactors:
 The two-database concurrency protocol and its safety invariants are formally
 modeled in `specs/compaction.spock`.
 
+## Caveats
+
+Each of these is a consequence of a rule above. The guide and the API reference link here.
+
+- **`narrow` is bounded by keyword recall.** When any keyword hit falls in
+  scope, narrow ranks only the recalled documents, so a query with one keyword
+  hit returns one document. Use `rrf` to fill `n`.
+- **Growing `n` can reorder a narrow list.** The vector pool is `3n` chunks, so
+  a larger `n` can bring in a more diverse chunk that MMR prefers. Only a
+  keyword-only search is prefix-stable under growing `n`. `rrf` deepening
+  reorders too. How often either happens on a real corpus is unmeasured.
+- **Vector hits fill `n` at cosine 0.** `rrf` always, and `narrow` when no
+  keyword hit falls in scope, return `n` documents if the store holds them,
+  however unrelated. The host filters on `Hit.cosine`. A built-in floor is a
+  non-goal.
+- **A query with no words is still embedded.** `parse_query` returns `None` and
+  the keyword side finds nothing, but with a store the query text is embedded
+  and ranked by vector. The guard is the caller's. A zero query vector is not
+  an error: every cosine is 0.
+- **The query is embedded inside the index read transaction.** A cold model load
+  or a slow endpoint holds that read transaction. In rollback-journal mode it
+  blocks writers' commits (inferred, not reproduced). `search` calls
+  `embed([q], "query")` at most once, but no document promises it (ROADMAP.md
+  NEXT-3).
+- **An `Index` snapshots its meta.** `present` and `holder` are read at
+  construction. A handle built before `ensure_schema` reads as empty and its
+  writes raise `RuntimeError`. A handle kept across `drop` and `ensure_schema`
+  writes into the new index but names the old holder, so its `embed_missing`
+  registers that holder and `compact` refuses until the caller forgets it.
+  Build a new `Index(conn)` after a rebuild.
+- **Holders outlive their index.** `embed_missing` registers the holder on the
+  store and commits it at once, so a rollback leaves it registered. So does
+  every way of replacing an index: `drop` plus `ensure_schema`, deleting the
+  database file, swapping in a staging database. `compact` refuses until the
+  caller `forget`s the old holder. `holders() - {ix.holder}` names the set to
+  forget only while one index uses the store. Holders are random on purpose, so
+  two indexes sharing a store never draw the same id.
+- **Every store write creates the store.** Reads create nothing. `add`,
+  `forget`, `compact` and `embed_missing` create the directory and
+  `space.sqlite`, so a mistyped root is an empty store, not an error.
+- **Row maps do not name the store that numbered them** (ROADMAP.md NOW-1).
+  They record the space and the epoch. A store root that is emptied or replaced
+  starts again at epoch 0, so nothing is remapped, and one index used with two
+  roots of one identity reads the other root's rows. Until it is fixed,
+  `embed_missing` reports such docs as vectored, `coverage` counts them out,
+  and search reaches them only by keyword.
+- **`generation` can move without a read changing.** The first `embed_missing`
+  after a `compact` remaps docs to the new epoch and bumps once. A rebuilt index
+  restarts `generation` at 0, so a cache kept outside the database keys on
+  `(holder, generation)`. Store-side events (a compaction after a holder was
+  forgotten, an emptied root) change reads with no bump.
+- **Deleting and re-putting a document** drops its row maps and bumps
+  `generation` twice. `put` alone replaces a document.
+- **`identity` is the only guard on the model.** The store compares the
+  dimension of what is added, nothing more, so a new model under an old
+  identity mixes vectors silently (ROADMAP.md LATER-10).
+- **Where the store lives.** Keep the root outside any directory the host
+  wipes, or it pays for its vectors again. Do not share a store between two
+  machines: `compact` needs every holder, and SQLite files must not be shared.
+- **`searchidx_*` tables are not an API.** A schema change bumps `SCHEMA` and
+  means `drop` and rebuild.
+
 ## Local invariants
 
 Enforced by tests in `tests/` and the formal model in `specs/`:
@@ -239,11 +303,10 @@ Enforced by tests in `tests/` and the formal model in `specs/`:
 - **Determinism.** Ties break on `(doc id, chunk ord)`. Any sequence of puts
   and deletes reaching the same document set yields identical tables and search
   results under any `PYTHONHASHSEED`.
-- **Monotonicity and list growth.** `narrow` recalls `max(40, n)` docs and its
-  deepening only appends; `rrf` lists start at `max(300, 3n)` and deepen until
-  `n` docs are found; scores never rise along any result list;
-  `Hit.anchor in Hit.anchors` holds for every hit whose chunk has an anchor (a
-  chunk put with `anchors=()` gives `anchor == ""` and `anchors == ()`).
+- **Monotonicity.** Scores never rise along any result list.
+  `Hit.anchor in Hit.anchors` holds for every hit whose chunk has an anchor. A
+  chunk put with `anchors=()` gives `anchor == ""` and `anchors == ()`
+  (ROADMAP.md NOW-6). `window()` never makes one.
 - **Property-tested laws.** Verified with Hypothesis against a stub embedder
   and stateful oracle: irrelevance, filter monotonicity, graceful degradation,
   determinism and cache transparency, content addressing, and grammar totality.
