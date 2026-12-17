@@ -103,7 +103,7 @@ def index_items(
 def _delete_gone(
     ix: ftsvec.Index, platform: str, candidates: Iterable[tuple[str, str]], present: set[tuple[str, str]]
 ) -> None:
-    for item_type, item_id in set(candidates) - present:
+    for item_type, item_id in {(t, i) for t, i in candidates} - present:
         ix.delete(item_key(platform, item_type, item_id))
 
 

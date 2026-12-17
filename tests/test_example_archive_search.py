@@ -210,7 +210,6 @@ def test_an_incremental_pass_over_unchanged_items_changes_nothing(setup) -> None
     assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
 
 
-@pytest.mark.xfail(strict=True, reason="index_items compares sqlite3.Row keys to tuples, which are never equal")
 def test_a_rebuild_through_a_row_factory_connection_keeps_unchanged_items(setup) -> None:
     path, _transport, vectors = setup
     writer = sqlite3.connect(path)
