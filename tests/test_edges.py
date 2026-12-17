@@ -191,9 +191,7 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
     later.write_bytes(b"newer compaction file")
     tried: list[str] = []
 
-    class _Probe:
-        holder, present, conn = kept.holder, kept.present, kept.conn
-
+    class _Probe(Index):
         def hashes(self) -> set[bytes]:
             other = sqlite3.connect(store.dir / "space.sqlite", timeout=0.05, isolation_level=None)
             try:
@@ -202,9 +200,9 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
                 tried.append(str(e))
             finally:
                 other.close()
-            return kept.hashes()
+            return super().hashes()
 
-    assert store.compact(_Probe()) == 2
+    assert store.compact(_Probe(kept.conn)) == 2
     assert tried == ["database is locked"] and later.exists() and not store._path(0).exists()
     secret = (np.full(DIM, 7.25, np.float32) / np.linalg.norm(np.full(DIM, 7.25, np.float32))).tobytes()
     assert not any(secret in p.read_bytes() for p in store.dir.glob("vectors.*"))
