@@ -12,7 +12,8 @@
   overtaking a read across all retry attempts (replaces plain `RuntimeError`).
 - `docs/guide.md`, `docs/api.md` (every public name) and `ROADMAP.md`.
   `tests/test_docs.py` runs the guide's samples and the README quickstart, and
-  checks that `docs/api.md` and `__all__` name the same things.
+  checks that `docs/api.md` names everything in `__all__` and each public
+  class's public methods, properties and nested classes, and nothing else.
 
 ### Changed
 

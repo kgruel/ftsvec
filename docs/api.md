@@ -1,9 +1,9 @@
 # ftsvec API reference
 
 The public surface is `__all__`. `tests/test_docs.py` keeps this file in step with it and with
-the public members of `Index` and `VectorStore`. Import from `ftsvec`. Submodules are not a
-contract. The `searchidx_*` tables and the files under a store root are formats, not an API
-(`DESIGN.md` "On-disk formats"). Ranking constants are fixed.
+the public methods, properties and nested classes of each public class. Import from `ftsvec`.
+Submodules are not a contract. The `searchidx_*` tables and the files under a store root are
+formats, not an API (`DESIGN.md` "On-disk formats"). Ranking constants are fixed.
 
 Requirements: Python 3.12+, NumPy 2.0+, and an SQLite build with FTS5 and `json_each`.
 Rationale and caveats are in [DESIGN.md](../DESIGN.md) "Caveats".
