@@ -74,8 +74,11 @@
 - A write through an `Index` built before `ensure_schema` says that the handle
   saw no index when it was built, rather than that the database has none.
 - A store's first write fsyncs every directory it creates and the parent of the
-  topmost one, so a power loss cannot drop the new space directory's entry
-  while `space.sqlite` holds a committed row count.
+  topmost one before it commits, so a power loss cannot drop the new space
+  directory's entry while `space.sqlite` holds a committed row count. A write
+  that finds the directories already there fsyncs none of them: when two first
+  writes race, or one dies between `mkdir` and its fsyncs, the other can commit
+  before the directories are durable (ROADMAP.md NOW-4).
   A regular file at the space directory still raises `FileExistsError`, as
   `mkdir -p` does, rather than passing for a directory until `sqlite3.connect`
   fails.

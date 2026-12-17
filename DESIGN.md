@@ -153,8 +153,9 @@ space under the caller's `root`:
   `48 + rows * dim * 4`, append, `fsync` (plus an `fsync` of the space
   directory when the file is created), then commit `rows`. The first write
   creates the root and space directories and fsyncs each directory it created
-  and the parent of the topmost one. Readers map only committed rows and never
-  write.
+  and the parent of the topmost one, before it commits. A write that finds them
+  already there fsyncs none, even if another writer created them and has not
+  fsynced them yet. Readers map only committed rows and never write.
 - **Format evolution:** a store format change ships a converter rather than
   forcing a re-embed.
 

@@ -402,7 +402,10 @@ def _oldest_epoch(index: Index, space: str) -> int | None:
 def _make_dirs(path: Path) -> None:
     """``mkdir -p`` that makes what it created durable: each new directory is fsynced, so its
     entries survive, and so is the parent of the topmost, so the entry naming it does. Costs a
-    stat when ``path`` is a directory. Anything else in the way raises what ``mkdir -p`` raises."""
+    stat when ``path`` is a directory. Anything else in the way raises what ``mkdir -p`` raises.
+
+    Only what this call created is fsynced: a writer that finds directories another writer
+    created and has not fsynced yet fsyncs none of them (ROADMAP.md NOW-4)."""
     created = []
     while not path.is_dir():
         created.append(path)

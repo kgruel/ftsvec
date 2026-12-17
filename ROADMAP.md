@@ -74,8 +74,13 @@ index searches by OR" sample)
 
 **NOW-4. Directory creation is not made durable.** (both; S; this pass, location claim)
 - **Done** (CHANGELOG, Unreleased). The first write fsyncs each directory it created and the
-  parent of the topmost one (`tests/test_properties.py`). Still not measured: whether the
-  unfixed path lost an entry on any filesystem.
+  parent of the topmost one, before its first COMMIT (`tests/test_properties.py`). Still not
+  measured: whether the unfixed path lost an entry on any filesystem.
+- Still open: only the write that created a directory fsyncs it. When two first writes race, or
+  one dies between `mkdir` and its fsyncs, the other finds the directories, fsyncs none, and can
+  commit a row count before they are durable. Closing it means a later write cannot tell new
+  directories from old ones: fsync the whole chain on the write that creates `space.sqlite`, or
+  take a lock before `mkdir`. The owner decides whether the window is worth that.
 - `VectorStore._write` creates `<root>/<space>/` with `mkdir(parents=True)`
   and fsyncs no parent. The space directory is fsynced when a vectors
   file is created and after compaction.
