@@ -65,6 +65,15 @@ def _script(step: dict[str, str]) -> str:
     return run.removeprefix("|\n") + "\n"
 
 
+_JOB_GATE = re.compile(r"^    (?:if|continue-on-error):", re.M)
+
+
+def _gated(jobs: dict[str, str]) -> list[str]:
+    """The jobs with a job-level ``if:``, which can run a job past a failed need or skip it, or
+    ``continue-on-error:``, which lets a failed job pass."""
+    return [name for name, text in jobs.items() if _JOB_GATE.search(text)]
+
+
 def _guard_step() -> dict[str, str]:
     (step,) = [step for step in _steps(_jobs("publish.yml")["guard"]) if step.get("name") == GUARD]
     return step
@@ -133,7 +142,7 @@ def test_nothing_is_tested_built_or_uploaded_before_the_guard_passes() -> None:
     assert re.search(r"^    needs: guard$", jobs["ci"], re.M)
     assert re.search(r"^    uses: \./\.github/workflows/ci\.yml$", jobs["ci"], re.M)
     assert re.search(r"^    needs: \[guard, ci\]$", jobs["publish"], re.M)
-    assert not re.search(r"^    (?:if|continue-on-error):", jobs["guard"] + jobs["publish"], re.M)
+    assert _gated(jobs) == []
 
 
 def test_the_guard_step_is_a_name_and_a_script_and_nothing_else() -> None:
@@ -144,8 +153,12 @@ def test_the_guard_step_is_a_name_and_a_script_and_nothing_else() -> None:
 
 def test_publish_builds_checks_and_uploads_with_skip_existing() -> None:
     steps = _steps(_jobs("publish.yml")["publish"])
-    labels = [_label(step) for step in steps]
-    assert labels[-3:] == ["Build distributions", "Verify distributions", "Publish to PyPI"]
+    assert steps[-3:-1] == [
+        {"name": "Build distributions", "run": "uv build"},
+        {"name": "Verify distributions", "run": "uvx twine check --strict dist/*"},
+    ]
+    assert sorted(steps[-1]) == ["name", "uses", "with"]
+    assert steps[-1]["name"] == "Publish to PyPI"
     assert steps[-1]["uses"] == "pypa/gh-action-pypi-publish@release/v1"
     assert "skip-existing: true" in steps[-1]["with"]
 
@@ -156,6 +169,7 @@ def test_publish_builds_checks_and_uploads_with_skip_existing() -> None:
 def _ci_steps() -> list[dict[str, str]]:
     jobs = _jobs("ci.yml")
     assert list(jobs) == ["check"], "ci.yml has one job, check"
+    assert _gated(jobs) == [], "check runs on every event, and its failure fails the run"
     return _steps(jobs["check"])
 
 
