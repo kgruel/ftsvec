@@ -177,7 +177,8 @@ OTHER_PROJECT_ALLOWED: dict[tuple[str, str], str] = {}
 
 def _doc_texts() -> dict[str, str]:
     """Tracked Markdown outside tests, scripts and examples, and every docstring and ``#:`` attribute
-    doc in ``src/``, keyed by ``file`` or ``file:docstring-owner``."""
+    doc in ``src/``, keyed by ``file``, ``file:module`` or ``file:owner:line``. The line keeps two
+    methods of one name apart."""
     texts = {
         name: (ROOT / name).read_text()
         for name in _markdown_files(ROOT)
@@ -191,7 +192,8 @@ def _doc_texts() -> dict[str, str]:
             if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 doc = ast.get_docstring(node, clean=False)
                 if doc is not None:
-                    texts[f"{rel}:{getattr(node, 'name', 'module')}"] = doc
+                    owner = f"{node.name}:{node.lineno}" if not isinstance(node, ast.Module) else "module"
+                    texts[f"{rel}:{owner}"] = doc
         for n, line in enumerate(source.splitlines(), 1):
             if line.lstrip().startswith("#:"):
                 texts[f"{rel}:#:{n}"] = line
@@ -206,5 +208,7 @@ def test_docs_name_no_other_project() -> None:
     found = {
         (name.split(":")[0], m.group().lower()) for name, text in texts.items() for m in _OTHER_PROJECT.finditer(text)
     }
-    assert found <= {(f, t.lower()) for f, t in OTHER_PROJECT_ALLOWED}, found - set(OTHER_PROJECT_ALLOWED)
-    assert not set(OTHER_PROJECT_ALLOWED) - found, "stale allowlist entry"
+    allowed = {(f, t.lower()) for f, t in OTHER_PROJECT_ALLOWED}
+    assert all(reason.strip() for reason in OTHER_PROJECT_ALLOWED.values()), "an allowlist entry has no reason"
+    assert found <= allowed, found - allowed
+    assert allowed <= found, f"stale allowlist entry: {allowed - found}"

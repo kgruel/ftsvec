@@ -150,3 +150,5 @@ source in a comment: `window.py`, `rank.py`, `store.py`,
 - `window()` is the chunking helper, built on a chunker lifted verbatim from an
   earlier implementation.
 - A search example under `examples/` runs as a script.
+- `tests/parity/` is an opt-in lane that compares search with the earlier
+  implementation on a frozen snapshot.

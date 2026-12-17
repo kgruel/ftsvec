@@ -15,7 +15,7 @@ docstring, S is under about 100 lines with tests, M is a schema or cross-module 
 
 | ID | Item | Why |
 |---|---|---|
-| NEXT-1 | `VectorStore.missing(texts) -> list[str]` (S) | A host joins three private tables and imports `ftsvec.keys.chunk_key` to build its skip set. It also embeds texts the store already holds for other sessions |
+| NEXT-1 | `VectorStore.missing(texts) -> list[str]` (S) | A host joins three private tables and imports `ftsvec.keys.chunk_key` to build its skip set. It also embeds texts the store already holds for other docs |
 | NEXT-2 | Public reads for what a host reads from private tables (S) | After NEXT-1, a host still reads `searchidx_*` in five places. See notes |
 | NEXT-3 | Query embedding outside the read snapshot (XS or S) | A cold model load holds a read lock that blocks writers in rollback-journal mode (inferred, not reproduced) |
 | NEXT-4 | `ftsvec.testing.HashEmbedder` (S) | Seven copies of a deterministic stub exist. Lowest value of the four |

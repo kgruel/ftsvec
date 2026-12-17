@@ -72,9 +72,8 @@ def mmr(
 
     A candidate whose doc is already chosen carries penalty 1.0; any other carries
     its largest cosine to anything chosen so far (never below 0). For the first
-    ``want`` selections, the whole horizon, such duplicates are still chosen in
-    turn and shape later penalties; only a doc's first pick is
-    returned. After that only candidates of new docs remain, so the loop runs at most
+    ``want`` selections, called the horizon, such duplicates are still chosen in
+    turn and shape later penalties; only a doc's first pick is returned. After that only candidates of new docs remain, so the loop runs at most
     ``2 * want`` times however crowded the pool. Ties go to the earliest candidate.
     The arithmetic is float32.
 

@@ -1,6 +1,6 @@
 """``window()``: group units into token-bounded chunks. A helper, not policy.
 
-Everything below the ``window`` function is a verbatim chunker (``estimate_tokens``,
+Everything below the ``window`` function is a chunker copied verbatim (``estimate_tokens``,
 ``chunk_text``, ``_split_with_overlap``, ``_split_words``, ``_split_sentences``,
 ``_window_exchanges``), kept unchanged so it can be diffed against its source. ``window`` adapts it:
 each unit plays the part of one exchange, and its anchor the part of its event id.
