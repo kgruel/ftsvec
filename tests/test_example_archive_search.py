@@ -210,6 +210,19 @@ def test_an_incremental_pass_over_unchanged_items_changes_nothing(setup) -> None
     assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
 
 
+@pytest.mark.xfail(strict=True, reason="index_items compares sqlite3.Row keys to tuples, which are never equal")
+def test_a_rebuild_through_a_row_factory_connection_keeps_unchanged_items(setup) -> None:
+    path, _transport, vectors = setup
+    writer = sqlite3.connect(path)
+    writer.row_factory = sqlite3.Row
+    before = ftsvec.Index(writer).generation
+    reddit = [i for i in ITEMS if i.platform == "reddit"]
+    with writer:
+        sa.index_items(writer, "reddit", reddit)
+    assert ftsvec.Index(writer).generation == before
+    assert ftsvec.Index(_reader(path)).coverage(vectors).vectored == 4
+
+
 PLATFORMS = ("hackernews", "reddit")
 WORDS = ("harbour", "beacon", "lantern", "flour", "keeper")
 _st_text = st.lists(st.sampled_from(WORDS), max_size=3).map(" ".join)
