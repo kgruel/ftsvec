@@ -50,5 +50,9 @@ def test_publish_refuses_a_tag_that_is_not_v_plus_the_version(tag_for: str) -> N
     env = {**os.environ, "GITHUB_REF_NAME": tag}
     ran = subprocess.run(["bash", "-euo", "pipefail", "-c", _guard_script()], cwd=ROOT, env=env, capture_output=True)
     assert (ran.returncode == 0) == (tag == f"v{version}"), ran.stdout + ran.stderr
+
+
+def test_the_guard_runs_on_the_checkout_before_the_build() -> None:
+    """It reads ``pyproject.toml``, which a fresh runner has only after ``actions/checkout``."""
     steps = _publish_steps()
-    assert steps.index(GUARD) < steps.index("Build distributions")
+    assert steps.index("actions/checkout@v4") < steps.index(GUARD) < steps.index("Build distributions")
