@@ -115,9 +115,7 @@
 
 ## [0.1.0] - unreleased
 
-First version. Code taken from an earlier implementation names its
-source in a comment: `window.py`, `rank.py`, `store.py`,
-`search.py`, and `vectors.py`'s `doc_vectors`.
+First version.
 
 ### Added
 
@@ -147,8 +145,8 @@ source in a comment: `window.py`, `rank.py`, `store.py`,
   `"phrase"*`.
 - `doc_vectors()` returns per-doc mean vectors with a kind fallback and chunk
   counts.
-- `window()` is the chunking helper, built on a chunker lifted verbatim from an
-  earlier implementation.
+- `window()` is the chunking helper, built on a chunker lifted from an earlier
+  implementation.
 - A search example under `examples/` runs as a script.
 - `tests/parity/` is an opt-in lane that compares search with the earlier
   implementation on a frozen snapshot.
