@@ -239,9 +239,9 @@ def test_snippet_elision_and_sentinel_exhaustion(ix: Index) -> None:
     assert [hit.text[a:b] for a, b in hit.marks] == ["beacon"]
 
     every = "".join(map(chr, (*range(1, 9), *range(14, 32), *range(0xE000, 0xF900), *range(0xF0000, 0xFFFFE))))
-    put_text(ix, "long", [f"beacon {every}"])
+    put_text(ix, "long", ["filler " * 100 + f"beacon {every} " + "filler " * 100])
     (hit,), _ = search(ix, "beacon")
-    assert hit.marks == () and hit.text.startswith("beacon ")
+    assert hit.marks == () and hit.text.startswith("...") and hit.text.endswith("...") and "beacon " in hit.text
 
 
 def test_deepening_paging_and_mmr_horizon(tmp_path: Path) -> None:
