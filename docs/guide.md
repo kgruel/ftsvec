@@ -324,8 +324,8 @@ except RuntimeError as stale:
     assert "saw no index when it was built" in str(stale)
 ```
 
-A store root that is emptied under an index is not refilled (ROADMAP.md NOW-1). The assertions
-of this sample and the next flip when that defect is fixed:
+A store root that is emptied under an index costs every vector again. Until the next
+`embed_missing`, search reaches those docs by keyword only:
 
 ```python runnable
 import shutil
@@ -336,12 +336,16 @@ lost_store = ftsvec.VectorStore(Path("lost-vectors"), HashEmbedder())
 lost.embed_missing(lost_store)
 lost.conn.commit()
 shutil.rmtree("lost-vectors")
-cov = lost.embed_missing(lost_store)
-assert (cov.vectored, cov.embedded) == (1, 0) and lost.coverage(lost_store).vectored == 0
+assert lost.coverage(lost_store).vectored == 0
 assert ftsvec.search(lost, "harbour", store=lost_store)[1].reason == "no-vectors"
+cov = lost.embed_missing(lost_store)  # a new store, at an epoch no row map holds
+assert (cov.vectored, cov.embedded) == (1, 1) and lost.coverage(lost_store).vectored == 1
+assert ftsvec.search(lost, "harbour", store=lost_store)[1].reason is None
 ```
 
-One index used with two roots of one identity reads rows that the other root numbered:
+One index can move between two roots of one identity. Each root numbers its rows its own way, and
+a row map numbered by one is read in the other by text key. `embed_missing` embeds only the texts the
+new root lacks:
 
 ```python runnable
 class OneHot:
@@ -366,10 +370,12 @@ one_doc_per_text("b.db", [("b1", "delta"), ("b2", "gamma"), ("b3", "beta")]).emb
 mixed = one_doc_per_text("mixed.db", [("alpha", "alpha"), ("beta", "beta"), ("gamma", "gamma")])
 mixed.embed_missing(root_a)
 mixed.conn.commit()
-cov = mixed.embed_missing(root_b)  # same space, same epoch: nothing remapped, nothing embedded
-assert (cov.vectored, cov.embedded) == (3, 0)
+dv = ftsvec.doc_vectors(mixed, root_b)  # root_b has no "alpha" yet
+assert dv.ids == ["beta", "gamma"] and dv.vectors[0].tolist() == [0.0, 1.0, 0.0, 0.0]
+cov = mixed.embed_missing(root_b)
+assert (cov.vectored, cov.embedded) == (3, 1)
 dv = ftsvec.doc_vectors(mixed, root_b)
-assert dv.vectors[dv.ids.index("beta")].tolist() == [0.0, 0.0, 1.0, 0.0]  # root_b's "gamma" row
+assert dv.ids == ["alpha", "beta", "gamma"] and dv.vectors[1].tolist() == [0.0, 1.0, 0.0, 0.0]
 ```
 
 ## Test your integration

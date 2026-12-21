@@ -128,7 +128,7 @@ def test_store_dim_identity_format_and_header_errors(tmp_path: Path) -> None:
     assert all(b"ftsvec" not in p.read_bytes().lower() for p in store.dir.rglob("*"))
     with pytest.raises(ValueError, match="dimension"):
         store.add(["b"], np.ones((1, DIM + 1), np.float32))
-    vpath = store.dir / "vectors.0.f32"
+    vpath = store._path(store._epoch())
     orig = vpath.read_bytes()
     vpath.write_bytes(b"BADMAGIC" + orig[8:])
     with pytest.raises(ValueError, match="header"):
@@ -154,10 +154,10 @@ def test_store_crash_recovery_tail_and_first_commit(store: VectorStore, left: by
     c.execute("UPDATE meta SET value = '0' WHERE key IN ('rows', 'dim')")
     c.commit()
     c.close()
-    (store.dir / "vectors.0.f32").write_bytes(left)
+    path = store._path(store._epoch())
+    path.write_bytes(left)
     raw = _vecs(2, 3)
     assert store.add(["a", "b"], raw) == 2
-    path = store.dir / "vectors.0.f32"
     with open(path, "ab") as fh:
         fh.write(b"\xff" * (DIM * 4 * 2 + 7))
     torn = path.stat().st_size
@@ -187,7 +187,8 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
 
     put_text(kept, "s", [])
     kept.conn.commit()
-    later = store._path(2)
+    first = store._epoch()
+    later = store._path(first + 2)
     later.write_bytes(b"newer compaction file")
     tried: list[str] = []
 
@@ -203,7 +204,7 @@ def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, e
             return super().hashes()
 
     assert store.compact(_Probe(kept.conn)) == 2
-    assert tried == ["database is locked"] and later.exists() and not store._path(0).exists()
+    assert tried == ["database is locked"] and later.exists() and not store._path(first).exists()
     secret = (np.full(DIM, 7.25, np.float32) / np.linalg.norm(np.full(DIM, 7.25, np.float32))).tobytes()
     assert not any(secret in p.read_bytes() for p in store.dir.glob("vectors.*"))
 

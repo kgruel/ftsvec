@@ -143,7 +143,9 @@ space under the caller's `root`:
   embeds only texts that are new.
 - **`space.sqlite`** holds four tables:
   - `meta`: `identity`, `format` (`"1"`), `dim`, `rows` (committed row count),
-    and `epoch`.
+    and `epoch`. The write that creates a store draws its first epoch at random
+    from `[1, 2^62]`, so an epoch names the store as well as its numbering.
+    Stores made before that began at `0` and keep counting from there.
   - `vec(sha, row)` (`WITHOUT ROWID`): text key to float32 row index.
   - `holders(id)` (`WITHOUT ROWID`): indexes registered with this space.
   - `fwd(epoch, map)`: for each compaction from `epoch` to `epoch + 1`, where
@@ -203,6 +205,8 @@ Readers in other processes may run concurrently with writers and compactors:
 - Rows moved by a compaction between epochs are resolved by composing `fwd`
   maps. If an older `fwd` map has already been pruned, the reader resolves
   those chunks by their text keys (`sha`) in the same `space.sqlite` snapshot.
+  So does a row map at an epoch this store never had: one numbered by another
+  root of the same identity, or by this root before it was emptied.
   A read never loses a vector the store still holds.
 - If a compaction unlinks a file between reading `meta` and mapping it, the
   store reader rolls back and retries (up to 3 attempts), raising
@@ -260,14 +264,17 @@ Each of these is a consequence of a rule above. The guide and the API reference 
 - **Every store write creates the store.** Reads create nothing. `add`,
   `forget`, `compact` and `embed_missing` create the directory and
   `space.sqlite`, so a mistyped root is an empty store, not an error.
-- **Row maps do not name the store that numbered them** (ROADMAP.md NOW-1).
-  They record the space and the epoch, and `embed_missing` skips every doc
-  whose map is at the store's current epoch. A store root that is emptied or
-  replaced starts again at epoch 0, so nothing is remapped. `embed_missing`
-  then reports those docs as vectored, `coverage` counts them out, and search
-  reaches them only by keyword until the caller drops and rebuilds the index.
-  One index used with two roots of one identity reads the other root's rows:
-  the vectors are wrong and nothing raises.
+- **Row maps name their store by its epoch.** They record the space and the
+  epoch, and `embed_missing` skips every doc whose map is at the store's
+  current epoch. A new store draws a random first epoch, so a map numbered by
+  another root of the same identity, or by a root since emptied or replaced, is
+  read by text key and remapped by the next `embed_missing`, which embeds what
+  the store lacks. Two stores share an epoch only by a 62-bit draw, or when
+  both were made before first epochs were drawn: both count from 0, and one
+  index used with both reads the other's rows. A backup restored at the epoch
+  the maps record but older than them shares that epoch too: `embed_missing`
+  reports the docs whose rows it lacks as vectored, and reads count them out
+  (ROADMAP.md LATER-11).
 - **`generation` can move without a read changing.** The first `embed_missing`
   after a `compact` remaps docs to the new epoch with no embed calls, and bumps
   once. A rebuilt index
@@ -295,9 +302,10 @@ Enforced by tests in `tests/` and the formal model in `specs/`:
   `search`. No HTTP, socket, config, or embedding-client modules are imported,
   and no optional dependencies are declared.
 - **No ambient state.** No environment variables, home/cwd paths, clocks,
-  threads, subprocesses, randomness, or SQLite `ATTACH`. The sole allowlisted
-  exception is `secrets.token_hex(16)` in `Index.ensure_schema` to generate a
-  unique index `holder` id once at creation.
+  threads, subprocesses, randomness, or SQLite `ATTACH`. The allowlisted
+  exceptions are `secrets.token_hex(16)` in `Index.ensure_schema`, to generate a
+  unique index `holder` id once at creation, and the random first epoch a new
+  vector store draws once in the write that creates it.
 - **O(doc) writes.** Every SQL statement executed by `Index.put` and
   `Index.delete` is verified against `EXPLAIN QUERY PLAN` to avoid full scans
   of index tables.

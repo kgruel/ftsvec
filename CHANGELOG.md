@@ -33,6 +33,13 @@
 
 ### Fixed
 
+- A row map from another store of the same identity, or from a store root that
+  was deleted or emptied, is no longer read as this store's rows. A new store
+  draws a random first epoch, so such a map is at an epoch the store never had:
+  reads place its rows by text key, and `embed_missing` maps it again, embedding
+  what the store lacks. It used to skip those docs and report them vectored,
+  or read another root's rows by the old numbers. Stores made at epoch 0 keep
+  working unchanged.
 - `compact` removes only the vector files it superseded. Its cleanup runs after
   the commit, and used to delete every other file, including one a second
   process's later compaction had just committed, leaving the store unusable.

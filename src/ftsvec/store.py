@@ -15,11 +15,16 @@ Readers map only the committed rows and never write. A reader takes its rows, th
 move maps and the rows of text keys from one read transaction (``_pinned``), so all
 three describe the same commit. The move maps are a shortcut: a row whose map is
 gone is found by its text key, as content addressing always allows.
+
+A new store draws a random first epoch (``_first_epoch``), so the epoch names the store as well
+as its numbering: a row map read at another store's epoch, or at a store that was emptied or
+replaced since, is at an epoch this store never had and is placed by text key.
 """
 
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 import struct
 from collections.abc import Iterable, Iterator, Sequence
@@ -96,6 +101,13 @@ def _lookup(conn: sqlite3.Connection, keys: Iterable[bytes]) -> dict[bytes, int]
         marks = ",".join("?" * len(part))
         found.update(conn.execute(f"SELECT sha, row FROM vec WHERE sha IN ({marks})", part).fetchall())
     return found
+
+
+def _first_epoch() -> int:
+    """The epoch of a new store: random in ``[1, 2**62]``. Positive, so no new store shares epoch 0
+    with a store made before epochs were drawn. 62 bits leave room in SQLite's signed 64-bit
+    integers for every compaction's increment."""
+    return 1 + secrets.randbelow(1 << 62)
 
 
 def header(dim: int, epoch: int) -> bytes:
@@ -219,7 +231,13 @@ class VectorStore:
             if not meta:
                 conn.executemany(
                     "INSERT INTO meta (key, value) VALUES (?, ?)",
-                    [("identity", self.identity), ("format", str(FORMAT)), ("dim", "0"), ("rows", "0"), ("epoch", "0")],
+                    [
+                        ("identity", self.identity),
+                        ("format", str(FORMAT)),
+                        ("dim", "0"),
+                        ("rows", "0"),
+                        ("epoch", str(_first_epoch())),
+                    ],
                 )
         except BaseException:
             conn.close()

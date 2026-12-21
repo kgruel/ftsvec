@@ -188,11 +188,11 @@ def test_compact_keeps_the_move_maps_an_index_needs_and_reads_place_rows_by_them
     path, store = _build(tmp_path / "db")
     conn = sqlite3.connect(path)
     ix = Index(conn)
-    before = _plain(doc_vectors(ix, store))
+    before, first = _plain(doc_vectors(ix, store)), store._epoch()
     assert store.compact(ix) == 1
     store.add(["another orphan text"], np.ones((1, DIM), np.float32))
     assert store.compact(ix) == 1
-    assert _move_maps(store) == [0, 1]
+    assert _move_maps(store) == [first, first + 1]
 
     by_key: list[int] = []
     rows_by_key = vectors_mod._rows_by_key
@@ -209,7 +209,7 @@ def test_compact_keeps_the_move_maps_an_index_needs_and_reads_place_rows_by_them
     conn.commit()
     store.add(["a third orphan text"], np.ones((1, DIM), np.float32))
     assert store.compact(ix) == 1
-    assert _move_maps(store) == [2]
+    assert _move_maps(store) == [first + 2]
     conn.close()
 
 

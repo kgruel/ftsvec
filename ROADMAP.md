@@ -7,7 +7,6 @@ docstring, S is under about 100 lines with tests, M is a schema or cross-module 
 
 | ID | Item | Status |
 |---|---|---|
-| NOW-1 | Row maps do not name the store that numbered them (M) | Open. Reproduced. See notes |
 | NOW-4 | Directory creation is durable only for the write that created it (S) | Partly done. The owner decides whether the remaining window is worth closing |
 | NOW-6 | `put` accepts a chunk with `anchors=()`, so `Hit.anchor in Hit.anchors` holds only for chunks with an anchor (XS) | The claim is scoped in the docs. The owner decides whether `put` should refuse instead |
 
@@ -34,6 +33,7 @@ docstring, S is under about 100 lines with tests, M is a schema or cross-module 
 | LATER-8 | Test that the index survives `wal_checkpoint`, a journal-mode switch and `os.replace` | A consumer adopts staging and swap in WAL mode |
 | LATER-9 | `Unit` and `Chunk` serialisation helpers | `Unit` or `Chunk` gains a field. Hosts iterate `dataclasses.fields` meanwhile |
 | LATER-10 | Space canary: fail closed when the model behind an identity changes | A consumer ships a model change under an old identity. The store compares only dimensions |
+| LATER-11 | `embed_missing` trusts a row map at the store's current epoch | A host restores store backups, or runs two roots of one identity that both predate random first epochs. See notes |
 
 ## Non-goals
 
@@ -63,13 +63,6 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 
 ## Notes
 
-**NOW-1.**
-- Lost root: index two docs, `embed_missing`, commit, delete the store root, run `embed_missing` again. It embeds nothing and reports `vectored=2`, while `Index.coverage` reports 0 and every hybrid search returns reason `"no-vectors"`. A host's build stamp does not catch a root emptied in place.
-- Same code path, not run: a backup restored at the epoch the maps record, or a mistyped root while the maps are at epoch 0.
-- Two roots of one identity: an index embedded into root A then pointed at root B reads B's rows by A's numbers, with no error. The deployment shape is an index database copied to a second machine that has its own store root.
-- The guide's last two pitfall samples show both cases. Their assertions flip when this is fixed.
-- Sketch: a random `uid` in the store's `meta`, a `store` column in `vrows`, `SCHEMA` `"2"`. Smaller alternative: a new store draws a random 62-bit first epoch, so the stale-epoch path remaps by text key with no schema change. A probe that set the first epoch by hand fixed both cases. Existing stores keep epoch 0. Add a stateful-test rule that swaps the store root.
-
 **NOW-4.**
 - Only the write that created a directory fsyncs it. If two first writes race, or one dies between `mkdir` and its fsyncs, the other can commit a row count before the directories are durable.
 - Closing it means fsyncing the whole chain on the write that creates `space.sqlite`, or taking a lock before `mkdir`. Whether any filesystem loses the entry is not measured.
@@ -83,3 +76,10 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 **NEXT-3.** Sketch A (XS, preferred): promise in DESIGN.md and `docs/api.md` that `search` calls `embed([q], "query")` at most once, and pin it with a test. A host can then embed from a memo before the snapshot. Sketch B (S): `search(..., query_vector=None)` plus `VectorStore.embed_query(q)`. It grows `SEARCH_KNOBS` (`test_search_knobs`), so choose it only if the owner will not promise the call shape.
 
 **NEXT-4.** `ftsvec.testing.HashEmbedder(dim=8, identity="test/hash:v1")`, numpy only, with no Hypothesis strategies (they would fail `test_import_closure_is_stdlib_and_numpy`). `NUMPY_ALLOWED` gains `testing.py`. Whether it counts as a bundled embedder is the owner's call. A separate `ftsvec-testing` package avoids the question.
+
+**LATER-11.** A new store draws a random first epoch, so a lost, emptied or second root is told
+apart from the one that numbered a row map. Two cases still share the epoch. A backup restored at the
+epoch the maps record but holding fewer rows: `embed_missing` reports the docs whose rows it lacks
+as vectored, `coverage` counts them out, and search reaches them by keyword. Two roots made at epoch
+0 before first epochs were drawn: one index used with both reads the other's rows. Closing both means
+a store `uid` named in `searchidx_vrows` (`SCHEMA` `"2"`), plus a row-count check for the backup.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import tempfile
 from collections.abc import Sequence
@@ -68,7 +69,8 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.embedder = _FlakyEmbedder()
-        self.store = VectorStore(self.root / "vectors", self.embedder)
+        self.roots = [VectorStore(self.root / name, self.embedder) for name in ("vectors-a", "vectors-b")]
+        self.active, self.store = 0, self.roots[0]
         self.db_paths = [self.root / "ix0.db", self.root / "ix1.db"]
         self.conns: list[sqlite3.Connection] = []
         self.ixs: list[Index] = []
@@ -84,19 +86,29 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         self.gen, self.vrows = [0, 0], [{}, {}]
         self.stored: dict[bytes, np.ndarray] = {}
         self.holders: set[int] = set()
-        self.epoch = 0
+        self.epoch: int | None = None
+        self.parked: list[tuple[dict[bytes, np.ndarray], set[int], int | None]] = [({}, set(), None), ({}, set(), None)]
         self.pinned: tuple[sqlite3.Connection, Index, set[bytes], tuple, Coverage] | None = None
 
     def teardown(self) -> None:
         try:
             self._assert_nuke_and_ro("alpha bravo", 5, None)
         finally:
-            if self.pinned is not None:
-                self.pinned[0].close()
-                self.pinned = None
+            self._unpin()
             for c in self.conns:
                 c.close()
             self._tmp.cleanup()
+
+    def _unpin(self) -> None:
+        if self.pinned is not None:
+            self.pinned[0].close()
+            self.pinned = None
+
+    def _adopt_epoch(self) -> None:
+        """A new store draws its first epoch: learn it from the write that created the store."""
+        if self.epoch is None:
+            self.epoch = self.store._epoch()
+            assert self.epoch > 0
 
     def _vectored_docs(self, k: int) -> set[str]:
         return {
@@ -213,6 +225,7 @@ class FtsvecStateMachine(RuleBasedStateMachine):
         calls_before, batches_before = self.embedder.calls, len(self.embedder.batches)
         cov = self.ixs[k].embed_missing(self.store, max_texts=max_texts)
         self.conns[k].commit()
+        self._adopt_epoch()
         new_texts = self._record_stored(batches_before)
         assert len(new_texts) == self.embedder.calls - calls_before == cov.embedded == want_embed
         assert cov.reused == len(todo_shas & self.stored.keys() - {chunk_key(t) for t in new_texts})
@@ -234,6 +247,7 @@ class FtsvecStateMachine(RuleBasedStateMachine):
                 self.ixs[k].embed_missing(self.store)
         finally:
             vectors_mod._EMBED_BATCH, self.embedder.fail_after = old_batch, None
+        self._adopt_epoch()
         paid = self._record_stored(batches_before)
         assert len(paid) == 1
         batches_retry = len(self.embedder.batches)
@@ -258,6 +272,25 @@ class FtsvecStateMachine(RuleBasedStateMachine):
             self.epoch += 1
             self.stored = {k: v for k, v in self.stored.items() if k in keep}
         assert self.store._epoch() == self.epoch
+
+    @precondition(lambda self: self.epoch is not None)
+    @rule()
+    def lose_store_root(self) -> None:
+        """The root is deleted under both indexes. The next write makes a new store there, whose epoch
+        no row map holds, so embed_missing embeds again what the maps point at."""
+        self._unpin()
+        shutil.rmtree(self.store.dir.parent)
+        self.stored, self.holders, self.epoch = {}, set(), None
+
+    @rule()
+    def use_other_root(self) -> None:
+        """Both indexes move to another root of the same identity, which numbers its rows its own way.
+        Row maps from this root are at an epoch the other never had, so reads place them by text key."""
+        self._unpin()
+        self.parked[self.active] = (self.stored, self.holders, self.epoch)
+        self.active = 1 - self.active
+        self.store = self.roots[self.active]
+        self.stored, self.holders, self.epoch = self.parked[self.active]
 
     @precondition(lambda self: bool(self.holders))
     @rule(pick=st.integers(0, 1))
