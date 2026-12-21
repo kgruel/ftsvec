@@ -166,6 +166,36 @@ def test_store_crash_recovery_tail_and_first_commit(store: VectorStore, left: by
     assert store.add(["c"], _vecs(1, 5)) == 1 and path.stat().st_size == HEADER + 3 * DIM * 4
 
 
+@pytest.mark.parametrize("state", ["a crash left it empty", "the first writer has not committed"])
+def test_a_half_created_store_reads_as_no_store_and_the_next_write_finishes_it(
+    ix: Index, store: VectorStore, state: str
+) -> None:
+    put_text(ix, "d1", ["beacon harbour"])
+    put_text(ix, "d2", ["lantern light"])
+    absent = VectorStore(store.dir.parent / "absent", StubEmbedder())
+    want = search(ix, "beacon", n=5, store=absent)
+    first = None
+    if state == "a crash left it empty":
+        store.dir.mkdir(parents=True)
+        (store.dir / "space.sqlite").touch()
+    else:
+        first = store._write()  # BEGIN IMMEDIATE held, schema made, nothing committed
+    db = store.dir / "space.sqlite"
+    assert db.stat().st_size == 0
+    assert store.missing(["beacon harbour", "x", "x"]) == ["beacon harbour", "x"]
+    assert store.holders() == set()
+    assert search(ix, "beacon", n=5, store=store) == want
+    assert doc_vectors(ix, store).ids == []
+    assert ix.coverage(store) == Coverage(docs=2, vectored=0, embedded=0, reused=0)
+    assert db.stat().st_size == 0
+    if first is not None:
+        first.execute("COMMIT")
+        first.close()
+    ix.embed_missing(store)
+    assert store.missing(["beacon harbour", "lantern light"]) == []
+    assert doc_vectors(ix, store).ids == ["d1", "d2"]
+
+
 def test_store_compact_locking_rollback_newer_file_and_erasure(tmp_path: Path, embedder: StubEmbedder) -> None:
     store = VectorStore(tmp_path / "v", embedder)
     kept = Index.ensure_schema(sqlite3.connect(tmp_path / "kept.db"))

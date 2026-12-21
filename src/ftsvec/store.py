@@ -131,9 +131,22 @@ class VectorStore:
         self._db = self.dir / "space.sqlite"
 
     def _read(self) -> sqlite3.Connection | None:
+        """A read-only connection, or None when the space has no store yet.
+
+        ``space.sqlite`` exists before its schema commits: SQLite creates the file empty when the
+        first writer opens it, and a crash can leave it so. The store exists once ``meta`` does,
+        since the schema lands in one transaction and is never dropped."""
         if not self._db.exists():
             return None
-        return sqlite3.connect(f"file:{quote(str(self._db))}?mode=ro", uri=True, isolation_level=None)
+        conn = sqlite3.connect(f"file:{quote(str(self._db))}?mode=ro", uri=True, isolation_level=None)
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
+                return conn
+        except BaseException:
+            conn.close()
+            raise
+        conn.close()
+        return None
 
     def _meta(self, conn: sqlite3.Connection) -> dict[str, str]:
         meta = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM meta")}

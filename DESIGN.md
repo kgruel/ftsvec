@@ -160,7 +160,10 @@ space under the caller's `root`:
   creates the root and space directories and fsyncs each directory it created
   and the parent of the topmost one, before it commits. A write that finds them
   already there fsyncs none, even if another writer created them and has not
-  fsynced them yet. Readers map only committed rows and never write.
+  fsynced them yet. Readers map only committed rows and never write. A
+  `space.sqlite` with no `meta` table, which SQLite leaves empty until the
+  first writer commits its schema or after that writer crashes, reads as no
+  store; the next writer creates the schema.
 - **Format evolution:** a store format change ships a converter rather than
   forcing a re-embed.
 

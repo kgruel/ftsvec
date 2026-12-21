@@ -40,6 +40,10 @@
 
 ### Fixed
 
+- A read of a store whose first writer has not committed yet, or crashed
+  before committing, sees no store. SQLite creates `space.sqlite` empty before
+  the schema commits, and `missing`, `holders`, `search`, `doc_vectors` and
+  `coverage` raised `no such table` on it. The next write creates the schema.
 - A row map from another store of the same identity, or from a store root that
   was deleted or emptied, is no longer read as this store's rows. A new store
   draws a random first epoch, so such a map is at an epoch the store never had:
