@@ -15,8 +15,7 @@ docstring, S is under about 100 lines with tests, M is a schema or cross-module 
 | ID | Item | Why |
 |---|---|---|
 | NEXT-2 | Public reads for what a host reads from private tables (S) | Even with `VectorStore.missing`, a host still reads `searchidx_*` in five places. See notes |
-| NEXT-3 | Query embedding outside the read snapshot (XS or S) | A cold model load holds a read lock that blocks writers in rollback-journal mode (inferred, not reproduced) |
-| NEXT-4 | `ftsvec.testing.HashEmbedder` (S) | Seven copies of a deterministic stub exist. Lowest value of the four |
+| NEXT-4 | `ftsvec.testing.HashEmbedder` (S) | Seven copies of a deterministic stub exist. Lower value than NEXT-2 |
 
 ## Later: deferred
 
@@ -69,8 +68,6 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 **NOW-6.** Either `put` refuses an anchorless chunk (a behaviour change), or the scoped claim stays. `window()` never makes one.
 
 **NEXT-2.** Today `bool(ix.hashes())` answers whether any chunk exists, reading every key. Candidates: `Index.chunks(docs, *, kinds=None) -> dict[str, list[str]]` for a build that lists each doc's chunks, and `Coverage.chunks` only if a host keeps a chunk count. A host may read its own tables instead, so build `Index.chunks` only if that is worse. `Index.docs(prefix="")` waits for a caller that must list docs.
-
-**NEXT-3.** Sketch A (XS, preferred): promise in DESIGN.md and `docs/api.md` that `search` calls `embed([q], "query")` at most once, and pin it with a test. A host can then embed from a memo before the snapshot. Sketch B (S): `search(..., query_vector=None)` plus `VectorStore.embed_query(q)`. It grows `SEARCH_KNOBS` (`test_search_knobs`), so choose it only if the owner will not promise the call shape.
 
 **NEXT-4.** `ftsvec.testing.HashEmbedder(dim=8, identity="test/hash:v1")`, numpy only, with no Hypothesis strategies (they would fail `test_import_closure_is_stdlib_and_numpy`). `NUMPY_ALLOWED` gains `testing.py`. Whether it counts as a bundled embedder is the owner's call. A separate `ftsvec-testing` package avoids the question.
 

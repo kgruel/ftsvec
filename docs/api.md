@@ -262,7 +262,8 @@ Returns at most `n` docs, one hit per doc, and a `Remainder`.
 - Index not present: `([], Remainder("keyword", "no-store" if store is None else "no-vectors", 0, False))`.
 - With a store that holds no vectors for this index: a keyword search with reason `"no-vectors"`.
 - With a store and a scope that holds no doc: an empty list, and the query is not embedded.
-- Otherwise, with a store, `q` is embedded once with role `"query"`. Ranking follows `DESIGN.md` "Fusion and Remainder".
+- Otherwise, with a store, `search` calls `store.embedder.embed([q], "query")` once, even for a `q` with no words. Ranking follows `DESIGN.md` "Fusion and Remainder".
+- It never makes more than that one call: deepening reuses the query vector and a read restarts only before it is embedded, so an embedder can answer `[q]` from a memo filled before `search`.
 - `EmbedderUnavailable` degrades to keyword search with reason `"embedder-unavailable"`.
 - Keyword `Hit.score` is `|bm25| / (1 + |bm25|)`.
 
@@ -427,7 +428,7 @@ def embed(self, texts: Sequence[str], role: Role) -> np.ndarray
 ```
 
 Returns a `(len(texts), dim)` array convertible to float32. `embed_missing` calls it with at most
-64 texts, `search` with one.
+64 texts, `search` with exactly `[q]`, at most once per search.
 
 Raise `EmbedderUnavailable` for a transient failure. Any other exception propagates.
 

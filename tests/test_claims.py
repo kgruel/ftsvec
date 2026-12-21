@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -147,3 +148,72 @@ def test_reused_counts_texts_an_earlier_batch_of_the_call_embedded(texts: list[s
         assert (cov.embedded, cov.reused) == (len(set(texts)), len(later))
     finally:
         vectors_mod._DOC_BATCH = old_batch
+
+
+class _QuerySpy(StubEmbedder):
+    def __init__(self) -> None:
+        super().__init__()
+        self.queries: list[tuple[list[str], str]] = []
+
+    def embed(self, texts, role):
+        if role == "query":
+            self.queries.append((list(texts), role))
+        return super().embed(texts, role)
+
+
+@S
+@given(
+    q=st.one_of(st.sampled_from((*WORDS, "harbour beacon", "?!", "", "lantern*")), st.text(max_size=12)),
+    setup=st.sampled_from(("no-store", "no-index", "no-vectors", "vectored", "unavailable")),
+    scope=st.one_of(st.none(), st.sets(st.sampled_from(("d0", "d1", "d2", "elsewhere")), max_size=3)),
+    n=st.integers(1, 4),
+    fusion=st.sampled_from(("narrow", "rrf")),
+)
+def test_search_embeds_the_query_at_most_once(
+    q: str, setup: str, scope: set[str] | None, n: int, fusion: ftsvec.Fusion
+) -> None:
+    """DESIGN.md "Caveats": ``embed([q], "query")`` at most once, and not at all without a store,
+    without vectors for the index, or with a scope that holds no doc. A query with no words is
+    embedded too."""
+    with tempfile.TemporaryDirectory() as d:
+        conn = sqlite3.connect(":memory:")
+        if setup != "no-index":
+            ix = Index.ensure_schema(conn)
+            for i, text in enumerate(("harbour beacon", "lantern keeper", "flour")):
+                ix.put(f"d{i}", [Unit("u", text)], [Chunk(text, ("u",))])
+        spy = _QuerySpy()
+        store = VectorStore(Path(d) / "v", spy)
+        if setup in ("vectored", "unavailable"):
+            Index(conn).embed_missing(store)
+        spy.unavailable = setup == "unavailable"
+        search(Index(conn), q, n=n, scope=scope, store=None if setup == "no-store" else store, fusion=fusion)
+    reaches_vectors = setup in ("vectored", "unavailable") and (scope is None or bool(scope - {"elsewhere"}))
+    assert spy.queries == ([([q], "query")] if reaches_vectors else [])
+
+
+def test_search_embeds_the_query_once_when_it_deepens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One doc's chunks fill the first vector pool of both fusions, so each deepens; the query
+    vector is reused."""
+    search_mod = importlib.import_module("ftsvec.search")  # ftsvec.search is also the function
+    spy = _QuerySpy()
+    store = VectorStore(tmp_path / "v", spy)
+    ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+    big = [Chunk(f"beacon k{i}", ("u",)) for i in range(320)]
+    ix.put("big", [Unit("u", "beacon")], big)
+    for doc in ("s0", "s1", "s2"):
+        ix.put(doc, [Unit("u", "harbour")], [Chunk(f"beacon {doc} lantern keeper flour", ("u",))])
+    ix.embed_missing(store)
+    pools: list[int] = []
+    vector_top = search_mod.vector_top
+
+    def counted(snap, lay, query, k, among):
+        pools.append(k)
+        return vector_top(snap, lay, query, k, among)
+
+    monkeypatch.setattr(search_mod, "vector_top", counted)
+    for fusion in ("narrow", "rrf"):
+        pools.clear()
+        spy.queries.clear()
+        search(ix, "beacon", n=3, store=store, fusion=fusion)
+        assert len(pools) > 1, (fusion, pools)
+        assert spy.queries == [(["beacon"], "query")]

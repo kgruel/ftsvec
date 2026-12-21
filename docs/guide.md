@@ -275,8 +275,8 @@ assert rem.engine == "hybrid" and hits and all(h.via == {"vector"} for h in hits
 ```
 
 `search` embeds the query inside its read transaction. To keep a slow embedder out of that
-transaction, embed the query first and let your embedder answer from a memo. The memo relies on
-`search` calling `embed([q], "query")` at most once, which is not yet promised (ROADMAP.md NEXT-3):
+transaction, embed the query first and let your embedder answer from a memo. `search` calls
+`embed([q], "query")` at most once (DESIGN.md "Caveats"), so the memo answers that call:
 
 ```python runnable
 class Spy(HashEmbedder):

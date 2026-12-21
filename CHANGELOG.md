@@ -4,6 +4,10 @@
 
 ### Added
 
+- A promise that `search` calls `embed([q], "query")` at most once, and never
+  without a store, without vectors for the index, or with a scope that holds no
+  doc. An embedder can answer from a memo filled before the search, keeping a
+  slow model out of the read transaction. Pinned by `tests/test_claims.py`.
 - `VectorStore.missing(texts)`: the distinct texts the store has no vector for,
   in first-seen order, read from one snapshot with no embed and no write. A host
   builds its embedding work list from it instead of reading the index's tables.

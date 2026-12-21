@@ -245,9 +245,10 @@ Each of these is a consequence of a rule above. The guide and the API reference 
 - **The query is embedded inside the index read transaction.** A cold model load
   or a slow endpoint holds that read transaction. In rollback-journal mode it
   blocks writers' commits (inferred, not reproduced). `search` calls
-  `embed([q], "query")` at most once today, so an embedder can answer from a
-  memo filled before the search. That call shape is not yet a promise
-  (ROADMAP.md NEXT-3).
+  `embed([q], "query")` at most once, so an embedder can answer from a memo
+  filled before the search. It makes no call without a store, when the store
+  holds no vectors for the index, or when `scope` holds no doc. Deepening
+  reuses the one query vector, and a read restarts only before it is embedded.
 - **An `Index` snapshots its meta.** `present` and `holder` are read at
   construction. A handle built before `ensure_schema` reads as empty and its
   writes raise `RuntimeError`. A handle kept across `drop` and `ensure_schema`
@@ -311,6 +312,8 @@ Enforced by tests in `tests/` and the formal model in `specs/`:
   of index tables.
 - **Fixed knobs.** The parameter set of `search()` stays within
   `{index, q, n, scope, store, fusion}`.
+- **One query embed.** `search` calls `embed([q], "query")` at most once per
+  call, with the list `[q]` and role `"query"`.
 - **Reads never write.** `Index(conn)`, `search`, `matches`, `match_units`,
   `coverage`, `doc_vectors`, and `VectorStore.missing` execute no writes on
   either database.
