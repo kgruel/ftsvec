@@ -200,6 +200,16 @@ Raises `ValueError` for a shape other than `(len(texts), dim)`, `dim` of 0 or di
 store's, or a row that is non-finite, zero, or whose float32 length overflows. It validates the
 whole input first.
 
+#### `VectorStore.missing`
+
+```python
+def missing(self, texts: Iterable[str]) -> list[str]
+```
+
+The distinct `texts` the store has no vector for, in first-seen order. It reads one snapshot of
+`space.sqlite`, embeds nothing and writes nothing. With no store yet it returns every distinct
+text and creates nothing. Pass what it returns to your embedder, then to `add`.
+
 #### `VectorStore.compact`
 
 ```python

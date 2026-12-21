@@ -14,8 +14,7 @@ docstring, S is under about 100 lines with tests, M is a schema or cross-module 
 
 | ID | Item | Why |
 |---|---|---|
-| NEXT-1 | `VectorStore.missing(texts) -> list[str]` (S) | A host joins three private tables and imports `ftsvec.keys.chunk_key` to build its skip set. It also embeds texts the store already holds for other docs |
-| NEXT-2 | Public reads for what a host reads from private tables (S) | After NEXT-1, a host still reads `searchidx_*` in five places. See notes |
+| NEXT-2 | Public reads for what a host reads from private tables (S) | Even with `VectorStore.missing`, a host still reads `searchidx_*` in five places. See notes |
 | NEXT-3 | Query embedding outside the read snapshot (XS or S) | A cold model load holds a read lock that blocks writers in rollback-journal mode (inferred, not reproduced) |
 | NEXT-4 | `ftsvec.testing.HashEmbedder` (S) | Seven copies of a deterministic stub exist. Lowest value of the four |
 
@@ -44,7 +43,7 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 | NG-1 | Semantic-only search, similarity floor | Filter on `Hit.cosine` |
 | NG-2 | Paging cursors, totals, raw FTS5 syntax, per-field weights, recency, exclusion sets | Host catalog. `len(matches())` is a total. A date sort is `matches()` plus SQL |
 | NG-3 | Bundled or HTTP embedders, retries, latches | Host. A shared embedders package once a third consumer appears |
-| NG-4 | Concurrent embedding | An `Embedder` that fans out one call, or NEXT-1 plus a host pool |
+| NG-4 | Concurrent embedding | An `Embedder` that fans out one call, or `VectorStore.missing` plus a host pool |
 | NG-5 | The index file's lifecycle: paths, staging, swap, WAL, backups | Host |
 | NG-6 | ANN and quantization | Brute force over an mmap. Give docs searched by text only no chunks |
 | NG-7 | One store shared by two machines | One store per serving machine, on local disk. Each machine pays for its own embeddings |
@@ -68,8 +67,6 @@ The third column says where each need lives instead. The reasons are in [DESIGN.
 - Closing it means fsyncing the whole chain on the write that creates `space.sqlite`, or taking a lock before `mkdir`. Whether any filesystem loses the entry is not measured.
 
 **NOW-6.** Either `put` refuses an anchorless chunk (a behaviour change), or the scoped claim stays. `window()` never makes one.
-
-**NEXT-1.** `VectorStore.missing(texts)` returns the distinct texts the store has no vector for, in first-seen order, from one read snapshot, with no embed and no write. Add it to `test_public_methods` in `tests/test_ratchets.py` and to `docs/api.md`.
 
 **NEXT-2.** Today `bool(ix.hashes())` answers whether any chunk exists, reading every key. Candidates: `Index.chunks(docs, *, kinds=None) -> dict[str, list[str]]` for a build that lists each doc's chunks, and `Coverage.chunks` only if a host keeps a chunk count. A host may read its own tables instead, so build `Index.chunks` only if that is worse. `Index.docs(prefix="")` waits for a caller that must list docs.
 

@@ -4,6 +4,9 @@
 
 ### Added
 
+- `VectorStore.missing(texts)`: the distinct texts the store has no vector for,
+  in first-seen order, read from one snapshot with no embed and no write. A host
+  builds its embedding work list from it instead of reading the index's tables.
 - `Index.coverage(store)`: a read-only probe of how many docs a search can reach
   by vector, for status checks that must neither write nor embed.
 - `Hit.cosine`: the hit's chunk's cosine to the query when the doc was found by

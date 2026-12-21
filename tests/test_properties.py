@@ -343,6 +343,58 @@ def test_store_add_dedup_and_first_vector_wins(b1: list[str], b2: list[str], see
             np.testing.assert_array_equal(snap.matrix[rows[chunk_key(t)]], expected)
 
 
+def _files(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+_TEXTS = ("a", "b", "c", "d", "e", "")
+
+
+@S
+@given(
+    held=st.lists(st.sampled_from(_TEXTS), max_size=6),
+    kept=st.sets(st.sampled_from(_TEXTS)),
+    asked=st.lists(st.sampled_from(_TEXTS), max_size=12),
+)
+def test_store_missing_is_the_distinct_texts_without_a_vector_in_first_seen_order(
+    held: list[str], kept: set[str], asked: list[str]
+) -> None:
+    with tempfile.TemporaryDirectory() as d:
+        embedder = StubEmbedder()
+        store = VectorStore(Path(d) / "v", embedder)
+
+        def check(stored: set[str]) -> None:
+            before = _files(Path(d))
+            got = store.missing(t for t in asked)  # one pass over any iterable
+            assert got == [t for t in dict.fromkeys(asked) if t not in stored]
+            assert _files(Path(d)) == before and embedder.calls == 0
+
+        check(set())
+        assert not (Path(d) / "v").exists()
+        store.add(held, np.stack([embedder.vector(t) for t in held]) if held else np.zeros((0, DIM), np.float32))
+        check(set(held))
+        ix = Index.ensure_schema(sqlite3.connect(":memory:"))
+        for t in kept:
+            ix.put(f"doc {t}", [Unit("u", t or "x")], [Chunk(t, ("u",))])
+        store.compact(ix)
+        check(set(held) & kept)
+
+
+def test_store_missing_reads_past_one_lookup_batch_and_checks_the_space(tmp_path: Path) -> None:
+    embedder = StubEmbedder()
+    store = VectorStore(tmp_path / "v", embedder)
+    texts = [f"text {i}" for i in range(1200)]
+    store.add(texts[::2], np.stack([embedder.vector(t) for t in texts[::2]]))
+    assert store.missing(reversed(texts)) == texts[::-2]
+    assert store.missing([]) == [] and store.missing(texts[::2] * 2) == []
+    c = sqlite3.connect(store.dir / "space.sqlite")
+    c.execute("UPDATE meta SET value = 'two' WHERE key = 'identity'")
+    c.commit()
+    c.close()
+    with pytest.raises(ValueError, match="another vector space"):
+        store.missing(["text 1"])
+
+
 @S
 @given(
     n_docs=st.integers(1, 5),

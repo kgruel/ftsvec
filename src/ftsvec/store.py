@@ -219,6 +219,18 @@ class VectorStore:
         finally:
             conn.close()
 
+    def missing(self, texts: Iterable[str]) -> list[str]:
+        """The distinct ``texts`` this store has no vector for, in first-seen order.
+
+        One read transaction answers for every text, and nothing is embedded or written: with no
+        store yet, that is every distinct text. A host builds its embedding work list from it.
+        """
+        keyed: dict[bytes, str] = {}
+        for text in texts:
+            keyed.setdefault(chunk_key(text), text)
+        _epoch, held = self._rows_for(keyed)
+        return [text for key, text in keyed.items() if key not in held]
+
     def _write(self) -> sqlite3.Connection:
         """A write connection with the store's schema, inside ``BEGIN IMMEDIATE``."""
         _make_dirs(self.dir)

@@ -312,7 +312,8 @@ Enforced by tests in `tests/` and the formal model in `specs/`:
 - **Fixed knobs.** The parameter set of `search()` stays within
   `{index, q, n, scope, store, fusion}`.
 - **Reads never write.** `Index(conn)`, `search`, `matches`, `match_units`,
-  `coverage`, and `doc_vectors` execute no writes on either database.
+  `coverage`, `doc_vectors`, and `VectorStore.missing` execute no writes on
+  either database.
 - **Caller owns transactions.** The library never calls `commit()` on the
   caller's connection. `ensure_schema` and `drop` use a savepoint so multi-DDL
   operations land atomically inside or outside an outer transaction.

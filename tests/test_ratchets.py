@@ -207,7 +207,7 @@ def test_public_methods() -> None:
     def public(cls: type) -> set[str]:
         return {name for name in vars(cls) if not name.startswith("_")}
 
-    assert public(ftsvec.VectorStore) == {"add", "compact", "forget", "holders"}
+    assert public(ftsvec.VectorStore) == {"add", "compact", "forget", "holders", "missing"}
     assert public(ftsvec.Index) == {
         "coverage",
         "delete",
