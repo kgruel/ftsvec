@@ -58,10 +58,10 @@ For keyword-only search, omit `store`.
 
 ## Documentation
 
-- [Guide](https://github.com/kgruel/ftsvec/blob/v0.1.0/docs/guide.md): use ftsvec in an application.
-- [API reference](https://github.com/kgruel/ftsvec/blob/v0.1.0/docs/api.md): every public name.
-- [Design](https://github.com/kgruel/ftsvec/blob/v0.1.0/DESIGN.md): grammar, fusion, formats, concurrency, caveats.
-- [Roadmap](https://github.com/kgruel/ftsvec/blob/v0.1.0/ROADMAP.md): open defects, next work, non-goals.
+- [Guide](https://github.com/kgruel/ftsvec/blob/v0.2.0/docs/guide.md): use ftsvec in an application.
+- [API reference](https://github.com/kgruel/ftsvec/blob/v0.2.0/docs/api.md): every public name.
+- [Design](https://github.com/kgruel/ftsvec/blob/v0.2.0/DESIGN.md): grammar, fusion, formats, concurrency, caveats.
+- [Roadmap](https://github.com/kgruel/ftsvec/blob/v0.2.0/ROADMAP.md): open defects, next work, non-goals.
 
 ## License
 
