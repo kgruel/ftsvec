@@ -241,7 +241,7 @@ Growing `n` can reorder a narrow list. Page by growing `n` only on a keyword-onl
 class Pinned:
     identity = "example/pinned:v1"
     table = {"lamp": [1.0, 0.0, 0.0], "lamp a": [0.9, 0.436, 0.0], "lamp c": [0.6, -0.8, 0.0]}
-    table |= {f"lamp b{i}": [0.85, 0.527, 0.0] for i in range(5)}
+    table |= {f"lamp b{i}": [0.85 - 0.005 * i, 0.527, 0.0] for i in range(5)}
 
     def embed(self, texts, role):
         return np.array([self.table[t] for t in texts], dtype=np.float32)
